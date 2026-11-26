@@ -29,6 +29,13 @@ public final class Json {
         .serializationInclusion(JsonInclude.Include.NON_NULL)
         .build();
 
+    /** Writes every member, also one whose value is null: for JSON that must be passed on unchanged. */
+    private static final ObjectMapper VERBATIM = JsonMapper.builder()
+        .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+        .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
+        .serializationInclusion(JsonInclude.Include.ALWAYS)
+        .build();
+
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {
     };
 
@@ -47,6 +54,18 @@ public final class Json {
     /** Encodes a value as a JSON string. */
     public static String encodeToString(Object value) {
         return new String(encode(value), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Encodes a value as a JSON string and keeps the members whose value is null. {@link #encode}
+     * leaves those out, which suits request bodies. This form suits JSON that the SDK hands on.
+     */
+    public static String encodeVerbatimToString(Object value) {
+        try {
+            return VERBATIM.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new LumoAuthValidationException("could not encode the JSON value: " + e.getOriginalMessage(), e);
+        }
     }
 
     /** Parses JSON bytes into a tree; a syntax error is a validation exception. */

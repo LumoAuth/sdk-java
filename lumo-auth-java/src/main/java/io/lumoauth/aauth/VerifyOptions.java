@@ -6,7 +6,10 @@ import java.time.Duration;
 /**
  * Options for {@link AAuthVerifier#verifyAuthToken}.
  *
- * @param issuer     the trusted issuer URL, e.g. {@code https://app.lumoauth.dev/orgs/acme-corp/api/v1}. Required.
+ * @param issuer     the trusted AAuth issuer: the exact {@code iss} of the tokens that you accept, e.g.
+ *                   {@code https://app.lumoauth.dev/orgs/acme-corp/api/v1}. A token that names any other
+ *                   issuer is refused. The AAuth issuer keeps this platform form also for an
+ *                   organization with a custom domain; it is never the bare domain. Required.
  * @param resource   your resource identifier; it must equal the token's audience. Required.
  * @param jwks       the issuer's keys, supplied directly to skip the fetch (use a {@link JwksCache} on a hot path)
  * @param httpClient fetches the JWKS; defaults to a 30s-timeout client

@@ -28,4 +28,11 @@ public record RevokeRequest(String token, String tokenTypeHint, String clientId,
     public RevokeRequest client(String id, String secret) {
         return new RevokeRequest(token, tokenTypeHint, id, secret);
     }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "RevokeRequest[token=" + Models.secret(token) + ", tokenTypeHint=" + tokenTypeHint + ", clientId=" + clientId
+            + ", clientSecret=" + Models.secret(clientSecret) + "]";
+    }
 }

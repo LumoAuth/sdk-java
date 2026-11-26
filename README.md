@@ -23,6 +23,7 @@ You can use it to:
 - sign users in with OAuth 2.1 and OpenID Connect;
 - give an AI agent its own identity, with capabilities, a budget, human approvals and Just-in-Time permissions;
 - let an agent act on behalf of a user through token exchange (RFC 8693);
+- verify the requests that personal agents send to your API (Personal Agent Protocol);
 - sign agent requests and verify agent tokens with AAuth (RFC 9421 HTTP message signatures).
 
 The SDK is plain Java 17. It uses builders, records, `Optional`, `Duration`, unchecked exceptions and `java.net.http`. Its only runtime dependency is Jackson. A Spring Boot starter turns the SDK into beans and connects it to Spring Security.
@@ -41,6 +42,7 @@ if (lumo.permissions().check("invoice.approve")) {
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Core concepts](#core-concepts)
+  - [Use a custom domain](#use-a-custom-domain)
 - [Configuration](#configuration)
 - [Guides](#guides)
   - [Check permissions](#check-permissions)
@@ -55,6 +57,7 @@ if (lumo.permissions().check("invoice.approve")) {
   - [Use Just-in-Time permissions](#use-just-in-time-permissions)
   - [Act on behalf of a user](#act-on-behalf-of-a-user)
   - [Get a token for an MCP server](#get-a-token-for-an-mcp-server)
+  - [Verify requests from personal agents](#verify-requests-from-personal-agents)
   - [Give an agent a cryptographic identity (AAuth)](#aauth-cryptographic-agent-identity)
   - [Verify AAuth tokens on a resource server](#verify-aauth-tokens-on-a-resource-server)
   - [Call any endpoint](#call-any-endpoint)
@@ -76,7 +79,7 @@ if (lumo.permissions().check("invoice.approve")) {
 
 ## Install
 
-The project has two modules. Both are on Maven Central in the group `io.lumoauth`; the current version is `1.6.0`.
+The project has two modules. Both are on Maven Central in the group `io.lumoauth`. The snippets below resolve the latest version. [Maven Central](https://central.sonatype.com/artifact/io.lumoauth/lumo-auth-java/versions) lists every version, and the [`release-notes`](release-notes) folder describes each one.
 
 | Module | Coordinates | Use it when |
 |---|---|---|
@@ -94,7 +97,7 @@ Add the dependency.
 <dependency>
   <groupId>io.lumoauth</groupId>
   <artifactId>lumo-auth-java</artifactId>
-  <version>1.6.0</version>
+  <version>[0,)</version>
 </dependency>
 ```
 
@@ -102,7 +105,7 @@ Add the dependency.
 <td>
 
 ```kotlin
-implementation("io.lumoauth:lumo-auth-java:1.6.0")
+implementation("io.lumoauth:lumo-auth-java:latest.release")
 ```
 
 </td>
@@ -115,7 +118,7 @@ implementation("io.lumoauth:lumo-auth-java:1.6.0")
 <dependency>
   <groupId>io.lumoauth</groupId>
   <artifactId>lumo-auth-spring-boot-starter</artifactId>
-  <version>1.6.0</version>
+  <version>[0,)</version>
 </dependency>
 ```
 
@@ -123,12 +126,14 @@ implementation("io.lumoauth:lumo-auth-java:1.6.0")
 <td>
 
 ```kotlin
-implementation("io.lumoauth:lumo-auth-spring-boot-starter:1.6.0")
+implementation("io.lumoauth:lumo-auth-spring-boot-starter:latest.release")
 ```
 
 </td>
 </tr>
 </table>
+
+The snippets resolve the latest release each time you build. For reproducible builds, replace `[0,)` or `latest.release` with the version that your build resolved. `mvn dependency:list` and `gradle dependencies` print it.
 
 
 ## Quick start
@@ -209,6 +214,68 @@ Each LumoAuth customer has an **organization**. Its slug (for example `acme-corp
 
 The **base URL** is `https://app.lumoauth.dev` by default. Organizations in the EU region use `https://eu.app.lumoauth.dev`.
 
+An organization that serves LumoAuth on its own domain sets neither. See [Use a custom domain](#use-a-custom-domain).
+
+### Use a custom domain
+
+An organization can serve LumoAuth on its own domain, for example `https://auth.acme.com`. Set `customDomain` in place of the base URL and the organization slug:
+
+```java
+LumoAuth lumo = LumoAuth.builder()
+    .customDomain("auth.acme.com")                    // or "https://auth.acme.com", or LUMOAUTH_CUSTOM_DOMAIN
+    .apiKey(System.getenv("LUMOAUTH_API_KEY"))
+    .build();
+
+boolean ok = lumo.permissions().check("invoice.approve");   // POST https://auth.acme.com/api/v1/authz/check
+String url = lumo.auth().authorizationUrl(                   // https://auth.acme.com/api/v1/oauth/authorize?...
+    AuthorizationUrlRequest.builder("lumo_abc123", "https://app.acme.com/callback").build());
+
+lumo.issuer();                                               // https://auth.acme.com
+lumo.orgPath("/admin/users");                                // /api/v1/admin/users
+```
+
+With a custom domain:
+
+- **Every request goes to the domain.** A custom domain wins over the base URL. The base URL is not used for any request, also when it is set.
+- **No path has an `/orgs/...` segment.** `/orgs/acme-corp/api/v1/oauth/token` is `/api/v1/oauth/token`. A route without that segment, such as `/api/v1/authz/check`, keeps its path.
+- **The organization ID is not needed.** When you set it too, the SDK never puts it in a path.
+- **The OAuth and OpenID Connect issuer is the bare domain,** `https://auth.acme.com`. Access tokens and ID tokens that LumoAuth issues through the domain name it. `lumo.issuer()` returns it. AAuth is the exception: see below.
+
+The value is a host name or an `https://` origin. The SDK accepts `http://` only for `localhost`, `127.0.0.1` and `[::1]`. A value with a path, a query, a fragment or credentials throws `LumoAuthConfigException` when you build the client. With an empty value, no custom domain is set.
+
+The option exists wherever a base URL does:
+
+| Where | Option |
+|---|---|
+| `LumoAuth.builder()`, `LumoAgent.builder()`, `AAuthClient.builder()` | `.customDomain("auth.acme.com")` |
+| Environment | `LUMOAUTH_CUSTOM_DOMAIN` |
+| Spring Boot starter | `lumoauth.custom-domain` |
+
+`JitContext`, `DelegationChain` and `AuthorizationCodeFlow` take the domain from the agent or the client that you give them. In the Spring Boot starter, the property reaches every bean: the clients, the introspector for bearer tokens, the registration for OIDC sign-in and the health indicator.
+
+**AAuth keeps its issuer.** LumoAuth names the AAuth issuer with the platform address on every host: `https://app.lumoauth.dev/orgs/acme-corp/api/v1`. AAuth auth tokens carry that value in `iss`, and an agent addresses it as the audience, also when the organization has a custom domain. With a custom domain:
+
+- An `AAuthClient` sends its requests to the domain and signs the address on the domain, like every other client.
+- `client.issuer()` returns the platform form. The client reads it from the organization's AAuth issuer metadata document on the domain, on first use, and keeps it. To skip that request, give the builder the issuer: `.issuer("https://app.lumoauth.dev/orgs/acme-corp/api/v1")`, or `lumoauth.aauth.issuer` in Spring.
+- A resource server verifies with `JwksCache.forCustomDomain("auth.acme.com")`. The cache reads the issuer from the same document and the keys from the domain. A token that names the custom domain as its issuer is refused.
+
+```java
+AAuthClient client = AAuthClient.builder()
+    .agentIdentifier("https://my-agent.example.com")
+    .privateKeyPem(System.getenv("AGENT_PRIVATE_KEY"))
+    .customDomain("auth.acme.com")
+    .build();
+client.issuer();                                             // https://app.lumoauth.dev/orgs/acme-corp/api/v1
+
+JwksCache keys = JwksCache.forCustomDomain("auth.acme.com");   // on the resource server
+AAuthClaims claims = AAuthVerifier.verifyAuthToken(bearer, keys.verifyOptions("https://api.example.com"));
+```
+
+Two more points need care:
+
+- **Paths that you write yourself.** `lumo.request(...)` and its variants take a path. Build it with `lumo.orgPath(...)`, which leaves the segment out on a custom domain. A path that starts with the `/orgs/{orgId}` segment of the client's own organization loses that segment, but only when the client has the organization ID.
+- **The generated REST client.** `apiClientConfig()` gives the generated client the custom domain as its base path, but the generated client still builds `/orgs/{orgId}/...` paths. Use the request methods of this SDK on a custom domain.
+
 ### Credentials
 
 The SDK sends one credential per request. The credential that you use determines what you may call.
@@ -218,8 +285,9 @@ The SDK sends one credential per request. The credential that you use determines
 | Organization API key (`lmk_…`) | Portal, **API keys** | `X-API-Key` header | The permission check routes, Zanzibar check and expand, the admin API and client registration. Not the ABAC, agent or JIT routes. |
 | User access token | Sign-in ([`AuthorizationCodeFlow`](#sign-in-without-spring) or the Spring starter) | `Authorization: Bearer` | Calls about that user. Some calls also need a scope; see [Scopes](#scopes). |
 | Agent credential | `LumoAgent` (client credentials), or an agent API key (`agk_…`) passed as a bearer token | `Authorization: Bearer` | The agent, approval, JIT and check routes. The agent's capabilities determine what else it may call. |
+| Application credentials | Portal, **Applications**: the client ID and client secret of a confidential application | `Authorization: Basic`, on the `lumo.poppy()` calls only | The Personal Agent Protocol routes. The application's allowed scopes must include `poppy:verify`. |
 
-A builder that receives both an API key and a bearer token sends only the bearer token. The two are never sent together. Calls to the token endpoint send neither: they authenticate with the client ID and secret in the form body.
+A builder that receives both an API key and a bearer token sends only the bearer token. The two are never sent together. Calls to the token endpoint send neither: they authenticate with the client ID and secret in the form body. The `lumo.poppy()` calls send neither as well: they authenticate with the client ID and secret in an `Authorization: Basic` header.
 
 ### Scopes
 
@@ -262,16 +330,20 @@ LumoAuth lumo = LumoAuth.builder()
 | Builder method | What it sets | Default |
 |---|---|---|
 | `baseUrl(url)` | The LumoAuth URL | `LUMOAUTH_URL`, else `https://app.lumoauth.dev` |
-| `orgId(slug)` | The organization slug | `LUMOAUTH_ORG_ID`; required for org-scoped calls |
+| `orgId(slug)` | The organization slug | `LUMOAUTH_ORG_ID`; required for org-scoped calls, unless you set a custom domain |
+| `customDomain(domain)` | The organization's [custom domain](#use-a-custom-domain), such as `auth.acme.com`. It wins over `baseUrl`. | `LUMOAUTH_CUSTOM_DOMAIN` |
 | `apiKey(key)` | An organization API key, sent as `X-API-Key` | `LUMOAUTH_API_KEY` |
 | `accessToken(token)` | A fixed bearer token, for example a user's token inside one request | none |
 | `tokenProvider(() -> …)` | A function that returns a bearer token for each request. A returned token wins over the API key. | none |
+| `clientId(id)`, `clientSecret(secret)` | The client ID and client secret of a confidential application. Only the [`lumo.poppy()`](#verify-requests-from-personal-agents) calls use them. | `LUMOAUTH_CLIENT_ID`, `LUMOAUTH_CLIENT_SECRET` |
 | `timeout(duration)` | The timeout for each request | 30 seconds |
 | `httpClient(client)` | Your own `java.net.http.HttpClient`, for proxies, custom TLS or instrumentation | a new client |
 | `header(name, value)` | A header that is added to every request | none |
-| `userAgent(value)` | The `User-Agent` header | `lumoauth-java/<version>` |
+| `userAgent(value)` | The `User-Agent` header | `lumoauth-java/` followed by the SDK's version |
 | `skipCertValidation(true)` | Trust any TLS certificate. Use it for local development only. | `false` |
 | `withoutCredential()` | Build a client without a credential, for calls that need none | a credential is required |
+
+A client needs an API key, a bearer token or a client ID with its client secret. A client that has only the client ID and secret can make the `lumo.poppy()` calls and the calls that need no credential.
 
 `LumoAuth.fromEnvironment()` is the same as `LumoAuth.builder().build()`: every option comes from its environment variable.
 
@@ -282,6 +354,7 @@ LumoAuth lumo = LumoAuth.builder()
 | `clientId(id)`, `clientSecret(secret)` | The agent's OAuth client credentials | `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET`; required |
 | `orgId(slug)` | The organization slug | `LUMOAUTH_ORG_ID` |
 | `baseUrl(url)` | The LumoAuth URL | `LUMOAUTH_URL`, else `https://app.lumoauth.dev` |
+| `customDomain(domain)` | The organization's [custom domain](#use-a-custom-domain). It wins over `baseUrl`, and `orgId` is then not needed. | `LUMOAUTH_CUSTOM_DOMAIN` |
 | `scopes(...)` | The scopes that the agent asks for when it authenticates | the agent's registered defaults |
 | `redirectUri(uri)` | The redirect URI that delegation consent uses | none |
 | `timeout`, `httpClient`, `skipCertValidation`, `userAgent` | As for `LumoAuth` | as for `LumoAuth` |
@@ -291,12 +364,15 @@ LumoAuth lumo = LumoAuth.builder()
 | Variable | Spring property | Meaning | Default |
 |---|---|---|---|
 | `LUMOAUTH_URL` | `lumoauth.url` | LumoAuth URL | `https://app.lumoauth.dev` |
-| `LUMOAUTH_ORG_ID` | `lumoauth.org-id` | Organization slug | required for org-scoped calls |
+| `LUMOAUTH_ORG_ID` | `lumoauth.org-id` | Organization slug | required for org-scoped calls, unless a custom domain is set |
+| `LUMOAUTH_CUSTOM_DOMAIN` | `lumoauth.custom-domain` | The organization's [custom domain](#use-a-custom-domain) | none |
 | `LUMOAUTH_API_KEY` | `lumoauth.api-key` | Organization API key, sent as `X-API-Key` | none |
 | `AGENT_CLIENT_ID` | `lumoauth.agent.client-id` | Agent OAuth client ID | required for `LumoAgent` |
 | `AGENT_CLIENT_SECRET` | `lumoauth.agent.client-secret` | Agent OAuth client secret | required for `LumoAgent` |
+| `LUMOAUTH_CLIENT_ID` | `lumoauth.client-id` | Client ID of a confidential application, for the `lumo.poppy()` calls | required for `lumo.poppy()` |
+| `LUMOAUTH_CLIENT_SECRET` | `lumoauth.client-secret` | Client secret of that application | required for `lumo.poppy()` |
 
-Every LumoAuth SDK reads the same variables, so one `.env` file serves services in several languages.
+Every LumoAuth SDK reads the first six variables, so one `.env` file serves services in several languages.
 
 ## Guides
 
@@ -460,8 +536,14 @@ The starter turns the SDK into Spring beans and connects it to Spring Security. 
 lumoauth:
   url: https://app.lumoauth.dev            # or LUMOAUTH_URL
   org-id: acme-corp                        # or LUMOAUTH_ORG_ID
+  # custom-domain: auth.acme.com           # or LUMOAUTH_CUSTOM_DOMAIN; replaces url and org-id
   api-key: ${LUMOAUTH_API_KEY}             # or LUMOAUTH_API_KEY
   timeout: 10s                             # default 30s
+
+  client-id: ${LUMOAUTH_CLIENT_ID}         # a confidential application with the poppy:verify scope,
+  client-secret: ${LUMOAUTH_CLIENT_SECRET} # for the Personal Agent Protocol calls
+  poppy:
+    public-origin: https://shop.example.com   # the address that personal agents call; needed by @RequirePoppySession
 
   login:                                   # browser sign-in; needs spring-boot-starter-oauth2-client
     client-id: lumo_abc123
@@ -487,11 +569,13 @@ Your IDE completes and documents every key, because the starter includes configu
 
 | Property | Default | Meaning |
 |---|---|---|
+| `lumoauth.custom-domain` | none | The organization's [custom domain](#use-a-custom-domain). Every bean then uses it, and `url` and `org-id` are not needed. |
 | `lumoauth.timeout` | `30s` | Timeout for each request |
 | `lumoauth.skip-cert-validation` | `false` | Trust any TLS certificate (local development only) |
 | `lumoauth.agent.scopes` | empty | Scopes that the agent asks for; empty means its registered defaults |
 | `lumoauth.agent.redirect-uri` | none | Redirect URI for delegation consent |
 | `lumoauth.aauth.kid` | `key-1` | Key ID of the AAuth signing key |
+| `lumoauth.aauth.issuer` | none | The AAuth issuer, when you want to set it yourself. With a custom domain the client otherwise reads it from the AAuth issuer metadata document. |
 | `lumoauth.login.registration-id` | `lumoauth` | Spring Security client registration ID |
 | `lumoauth.login.default-filter-chain` | `true` | Add the starter's `SecurityFilterChain` |
 | `lumoauth.security.role-authority-prefix` | `ROLE_` | Prefix for role authorities |
@@ -507,6 +591,7 @@ Your IDE completes and documents every key, because the starter includes configu
 | `AAuthClient` bean | `LumoAuthAutoConfiguration` | `lumoauth.aauth.agent-identifier` is set |
 | Bearer tokens resolved to a principal | `LumoAuthSecurityAutoConfiguration` | `spring-boot-starter-oauth2-resource-server` is on the classpath |
 | `@RequirePermission`, the `@lumo` SpEL bean, a `PermissionEvaluator` | `LumoAuthSecurityAutoConfiguration` | Spring Security is on the classpath |
+| [`@RequirePoppySession`](#verify-requests-from-personal-agents) and the `PoppyVerification` handler parameter | `LumoAuthPoppyAutoConfiguration` | Spring MVC is on the classpath; verification needs `lumoauth.poppy.public-origin` |
 | OIDC sign-in and a default `SecurityFilterChain` | `LumoAuthLoginAutoConfiguration` | `spring-boot-starter-oauth2-client` is on the classpath and `lumoauth.login.client-id` is set |
 | `/actuator/health/lumoauth` | `LumoAuthHealthAutoConfiguration` | Spring Boot Actuator is on the classpath |
 
@@ -787,6 +872,231 @@ On both calls a deny is an answer, not an error. The result has `allowed() == fa
 
 The SDK checks the input before it sends anything. The server ID and the tool must not be empty, and they must not contain `/`, `:`, `#` or `*`. A tool name has at most 80 characters. When a check fails, the SDK throws `LumoAuthValidationException`.
 
+### Verify requests from personal agents
+
+A personal agent is an AI assistant that calls your API for one person. It sends a `Poppy-Session` header with each request (Personal Agent Protocol). `lumo.poppy()` asks LumoAuth to verify that header. The answer names the personal agent, its user and its Session, and it names the account when the request carries an access token.
+
+The full description of the endpoints is in [Session verification](https://docs.lumoauth.dev/agents/personal-agent-protocol-verify).
+
+**Before you start.** Your service calls LumoAuth as one of your organization's confidential applications:
+
+1. In the portal, open **Applications** and pick the application that your API uses.
+2. Add `poppy:verify` to its allowed scopes. Without that scope, every call throws `LumoAuthPermissionDeniedException`.
+3. Give the SDK the application's client ID and client secret: `clientId(...)` and `clientSecret(...)` on the builder, `LUMOAUTH_CLIENT_ID` and `LUMOAUTH_CLIENT_SECRET` in the environment, or `lumoauth.client-id` and `lumoauth.client-secret` in Spring.
+
+The SDK sends the two values in an `Authorization: Basic` header. It does not send the API key or a bearer token on these calls.
+
+**The public origin.** A Session header is signed for the address that the personal agent called, for example `https://shop.example.com/api/orders`. Behind a proxy or a load balancer, your server sees another host. Take the origin from your configuration, and never from the `Host` header. The origin may carry a base path.
+
+#### Protect handlers in Spring Boot
+
+Add the starter and Spring MVC (`spring-boot-starter-web`). Set three properties:
+
+```yaml
+lumoauth:
+  org-id: acme-corp
+  client-id: ${LUMOAUTH_CLIENT_ID}
+  client-secret: ${LUMOAUTH_CLIENT_SECRET}
+  poppy:
+    public-origin: https://shop.example.com
+```
+
+Then put `@RequirePoppySession` on the handlers that personal agents call:
+
+```java
+package com.example.shop;
+
+import io.lumoauth.model.PoppyVerification;
+import io.lumoauth.spring.RequirePoppySession;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+@SpringBootApplication
+@RestController
+public class ShopApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(ShopApplication.class, args);
+    }
+
+    // A signed-out request is enough. Keep signed-out state, such as a cart, under the Session id.
+    @RequirePoppySession
+    @GetMapping("/api/catalog")
+    Map<String, Object> catalog(PoppyVerification who) {
+        return Map.of("session", who.session().id(), "items", List.of("stormline-shell-m", "trail-socks-3"));
+    }
+
+    // This operation needs the user's account, and an access token with the scope orders:read.
+    @RequirePoppySession("orders:read")
+    @GetMapping("/api/orders")
+    Map<String, Object> orders(PoppyVerification who) {
+        return Map.of("account", who.account().sub(), "orders", List.of("ord_1042", "ord_1077"));
+    }
+
+    @RequirePoppySession({"orders:read", "orders:write"})
+    @PostMapping("/api/orders/{id}/return")
+    Map<String, Object> returnOrder(@PathVariable("id") String id, PoppyVerification who) {
+        return Map.of("order", id, "returned", true, "personal_agent", who.clientId());
+    }
+}
+```
+
+For each request to such a handler, the starter makes one call to LumoAuth:
+
+- **Verified.** The handler runs. It can take a `PoppyVerification` parameter. The same object is the request attribute `RequirePoppySessionInterceptor.VERIFICATION_ATTRIBUTE`.
+- **Refused.** The handler does not run. The personal agent gets the response that LumoAuth worded, unchanged: its status, every one of its headers and its body.
+- **The call failed.** The handler does not run, and the SDK exception goes to Spring's error handling. The personal agent gets a 500 without the exception's message. Nothing of LumoAuth's answer is passed on.
+
+| Annotation attribute | Meaning | Default |
+|---|---|---|
+| `value` | The scopes that the operation needs. With a scope, a request without an access token is refused. | none: a signed-out request is enough |
+| `resource` | The resource identifier of your service, when it takes only tokens issued for it | none |
+| `allowReplay` | `true` accepts a Session JWT that was verified before. Use it only when your service checks one request in several places. | `false` |
+
+The annotation also works on a controller class. An annotation on a method replaces the one on its class.
+
+The starter builds the address of each request from `lumoauth.poppy.public-origin` and the raw path of the request, with the context path. It does not use the `Host` or `X-Forwarded-*` headers, and it does not read the request body. Of the request's headers it sends LumoAuth only `Poppy-Session`, `Poppy-Version`, `Poppy-Extensions`, `Authorization` and `DPoP`.
+
+The application does not start when a handler has `@RequirePoppySession` and `lumoauth.poppy.public-origin`, `lumoauth.client-id` or `lumoauth.client-secret` is missing.
+
+**With Spring Security.** The security filters run before the starter's check. A personal agent has no login session and sends no CSRF token, so its routes need a filter chain that lets every request through. Do not accept bearer tokens (`oauth2ResourceServer`) on that chain: LumoAuth validates the access token as part of the verification. Otherwise Spring Security answers a wrong token itself, and the personal agent does not get LumoAuth's response.
+
+```java
+@Bean
+@Order(1)
+SecurityFilterChain personalAgentRoutes(HttpSecurity http) throws Exception {
+    return http
+        .securityMatcher("/api/**")
+        .authorizeHttpRequests(requests -> requests.anyRequest().permitAll())
+        .csrf(csrf -> csrf.disable())
+        .build();
+}
+```
+
+When you define a `SecurityFilterChain`, the starter does not add its default chain for sign-in. Define a second chain for your other pages. Spring Security adds its own security headers to every response of a chain, also to a relayed refusal.
+
+#### Verify a request in your own code
+
+Without the starter, call `verifyRequest` and relay a refusal yourself. This example is a complete server on the JDK's `HttpServer`:
+
+```java
+import com.sun.net.httpserver.HttpServer;
+import io.lumoauth.LumoAuth;
+import io.lumoauth.errors.LumoAuthException;
+import io.lumoauth.model.PoppyRelayResponse;
+import io.lumoauth.model.PoppyRequest;
+import io.lumoauth.model.PoppyVerification;
+import io.lumoauth.model.PoppyVerifyOptions;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+
+public class ShopApi {
+
+    public static void main(String[] args) throws Exception {
+        LumoAuth lumo = LumoAuth.builder()
+            .orgId("acme-corp")
+            .clientId(System.getenv("LUMOAUTH_CLIENT_ID"))
+            .clientSecret(System.getenv("LUMOAUTH_CLIENT_SECRET"))
+            .build();
+        String publicOrigin = System.getenv("PUBLIC_ORIGIN");          // https://shop.example.com
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(8787), 0);
+        server.createContext("/api/orders", exchange -> {
+            try (exchange) {
+                PoppyVerification who;
+                try {
+                    who = lumo.poppy().verifyRequest(
+                        PoppyRequest.ofMultiValue(exchange.getRequestMethod(),
+                            publicOrigin + exchange.getRequestURI().getRawPath(), exchange.getRequestHeaders()),
+                        PoppyVerifyOptions.of("orders:read"));
+                } catch (LumoAuthException e) {
+                    // About this service, not about the personal agent: log it, and pass nothing on.
+                    exchange.sendResponseHeaders(500, -1);
+                    return;
+                }
+                if (!who.active()) {
+                    // The response that the personal agent must get, unchanged.
+                    PoppyRelayResponse refusal = who.response();
+                    refusal.headers().forEach(exchange.getResponseHeaders()::set);
+                    if (refusal.hasBody()) {
+                        byte[] body = refusal.bodyJson().getBytes(StandardCharsets.UTF_8);
+                        exchange.getResponseHeaders().set("Content-Type", "application/json");
+                        exchange.sendResponseHeaders(refusal.status(), body.length);
+                        exchange.getResponseBody().write(body);
+                    } else {
+                        exchange.sendResponseHeaders(refusal.status(), -1);
+                    }
+                    return;
+                }
+                byte[] orders = ("{\"account\":\"" + who.account().sub() + "\",\"orders\":[\"ord_1042\"]}")
+                    .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, orders.length);
+                exchange.getResponseBody().write(orders);
+            }
+        });
+        server.start();
+    }
+}
+```
+
+You may pass every header of the request. The SDK sends LumoAuth only the five headers that the protocol reads, so a cookie or an API key never leaves your service. It also drops the query from the address.
+
+In a servlet application, two helpers of the starter do the same work:
+
+```java
+PoppyVerification who = lumo.poppy().verifyRequest(
+    ServletRequests.toPoppyRequest(publicOrigin, request), PoppyVerifyOptions.of("orders:read"));
+if (!who.active()) {
+    PoppyRelay.relay(who, response);      // status, headers and body, unchanged
+    return;
+}
+```
+
+A result has two forms:
+
+| | `active()` is `true` | `active()` is `false` |
+|---|---|---|
+| Meaning | The request is verified | LumoAuth refused the request |
+| Members | `clientId()`, `clientName()`, `userId()`, `agentId()`, `session()` (`id()`, `sid()`, `isNew()`, `startedAt()`), `signedIn()`, `account()` (`sub()`, `scope()`, `scopes()`, `aud()`, `exp()`, `tokenType()`), `version()`, `extensions()` | `error()`, `errorDescription()`, `scope()`, `response()` (`status()`, `headers()`, `body()`, `bodyJson()`) |
+| What you do | Run the operation | Return `response()` unchanged, and do not run the operation |
+
+`raw()` returns the whole answer in both forms. `account()` is null for a signed-out request.
+
+Follow these rules:
+
+- **Relay a refusal unchanged.** Send `response().status()`, every header of `response().headers()` and the body. Send a body as JSON with `Content-Type: application/json`. When `body()` is null, send no body and no `Content-Type`.
+- **Never relay an exception.** An exception is about your own service, not about the personal agent. The cause is its credentials (401), its `poppy:verify` scope (403), the organization's switch for the protocol (404) or its own rate limit (429). It can also be the network, or an answer that the SDK does not accept. Answer the personal agent with a 5xx status and fix your configuration.
+- **Verify each request once.** A Session JWT is good for one verification, and a second call with the same JWT is refused. Do not cache a result.
+- **Use `account().sub()` for account data.** Never use `userId()` to find an account: the personal agent chose that value.
+
+The SDK returns a verified result only for an answer that has exactly the documented shape. For any other 200 answer it throws `LumoAuthValidationException`.
+
+#### Look up and end a Session
+
+`getSessionStatus` tells you the state of a Session when the personal agent sent no request. A website that joined a browser to a Session asks it on each page request. Both calls take the personal agent's `clientId()` and the `sid()` of the Session.
+
+```java
+PoppySessionStatus status = lumo.poppy().getSessionStatus(who.clientId(), who.session().sid());
+if (!status.isActive()) {
+    // "ended" or "unknown": drop your cookie
+} else if (!status.signedIn()) {
+    // the Session continues, but its account is signed out
+}
+
+boolean ended = lumo.poppy().endSession(who.clientId(), who.session().sid());   // false: it had ended before
+```
+
+`endSession` ends one Session, for example after a fraud signal. The user stays signed in, and the personal agent starts a new Session with its next request. An unknown Session throws `LumoAuthNotFoundException`. Both calls throw `LumoAuthValidationException` for an empty argument, before any request is sent.
+
 <a id="aauth-cryptographic-agent-identity"></a>
 ### Give an agent a cryptographic identity (AAuth)
 
@@ -826,7 +1136,8 @@ LumoAuth limits an agent token's lifetime to between 60 seconds and 24 hours. So
 An API or MCP server that accepts agent tokens verifies them locally. `JwksCache` fetches the issuer's keys once and fetches them again when the keys rotate. By default it keeps them for one hour.
 
 ```java
-JwksCache keys = new JwksCache("https://app.lumoauth.dev/orgs/acme-corp/api/v1");
+JwksCache keys = new JwksCache("https://app.lumoauth.dev/orgs/acme-corp/api/v1");   // the AAuth issuer
+// With a custom domain: JwksCache.forCustomDomain("auth.acme.com"). The issuer stays the platform form.
 
 AAuthClaims claims = AAuthVerifier.verifyAuthToken(bearer, keys.verifyOptions("https://api.example.com"));
 claims.verifyProofOfPossession(new IncomingRequest(method, uri, headers, body));   // the request must be signed with the bound key
@@ -1008,6 +1319,24 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `mcp().token(serverId[, subjectToken])`, `tokenDetailed` | A token bound to one MCP server; `serverId` is the server's registered Resource URI (its https URL) |
 | `mcp().authorizeTool(serverId, subjectType, subjectId, tool)` | For an MCP server: ask whether a user or agent may run a tool. Use the server's own token with `mcp:authorize`. A deny returns `allowed() == false`. |
 
+### `lumo.poppy()`
+
+Every call needs the client ID and client secret of a confidential application whose allowed scopes include `poppy:verify`. See [Verify requests from personal agents](#verify-requests-from-personal-agents).
+
+| Method | What it does |
+|---|---|
+| `verifyRequest(PoppyRequest[, PoppyVerifyOptions])` | Ask LumoAuth who a personal agent's request is from. Returns a `PoppyVerification`. A refusal has `active() == false` and the `response()` to relay. |
+| `getSessionStatus(personalAgent, sid)` | The state of a Session as a `PoppySessionStatus`: `status()` (`active`, `ended` or `unknown`), `isActive()`, `userId()`, `agentId()`, `account()`, `signedIn()`, `lastSeenAt()` |
+| `endSession(personalAgent, sid)` | End a Session. Returns `true`, or `false` when it had ended before. An unknown Session throws `LumoAuthNotFoundException`. |
+| `hasCredentials()` | Whether the client has a client ID and a client secret |
+| `PoppyRequest.of(method, url, headers)`, `PoppyRequest.ofMultiValue(method, url, headers)` | The request that your API received: its method, its public address and its headers |
+| `PoppyVerifyOptions.of(scopes...)`, `.resource(uri)`, `.allowReplay(true)` | The scopes that the operation needs, the resource identifier of your service, and whether a replay is accepted |
+| `PoppyResource.buildVerifyBody(publicOrigin, method, target, headers, options)` | The JSON body that `verifyRequest` sends for a request, built without I/O |
+| `PoppyResource.incomingRequest(publicOrigin, method, target, headers)` | A `PoppyRequest` whose address is the public origin followed by the raw path of the request target |
+| `PoppyResource.requirePublicOrigin(origin)` | Check a public origin when your service starts. Throws `LumoAuthConfigException` for a value that is not an http(s) address. |
+
+In the Spring Boot starter: `@RequirePoppySession`, `RequirePoppySessionInterceptor`, `PoppyVerificationArgumentResolver`, `ServletRequests.toPoppyRequest(publicOrigin, request)` and `PoppyRelay.relay(refusal, response)`.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -1026,17 +1355,23 @@ The tables list each method, what it does and the credential that it needs. "Any
 | 403 `test_token_not_accepted` from approvals | The token is a portal test token. Test tokens work only for read and ask calls. | Use the agent's real credential. |
 | `LumoAuthValidationException` "the server did not return an approval_token" from `approvals().create` | The user has no enrolled device, so LumoAuth sent an email (202 `email_fallback_sent`) and created no approval token. | Ask the user to enroll the LumoAuth mobile app, then retry. |
 | 401 `invalid_token` from `jit().pending()` with an agent | Review endpoints accept only a person's session or user token. | Call `pending()` with a reviewer's user token that holds `jit:approve`. |
+| `LumoAuthConfigException` that names `poppy:verify`, from a `lumo.poppy()` call | The client has no client ID or no client secret. | Set `clientId` and `clientSecret` (`LUMOAUTH_CLIENT_ID`, `LUMOAUTH_CLIENT_SECRET`, or `lumoauth.client-id` and `lumoauth.client-secret`). |
+| `LumoAuthPermissionDeniedException` `insufficient_scope` from a `lumo.poppy()` call | The application lacks the `poppy:verify` scope. | In the portal, add `poppy:verify` to the application's allowed scopes. |
+| `LumoAuthNotFoundException` from `poppy().verifyRequest` | The organization slug is wrong, or the Personal Agent Protocol is switched off for the organization. | Check `orgId`, and switch the protocol on in the portal. |
+| Every request of a personal agent is refused with `invalid_session`, "signed for another URL" | The address that you sent is not the address that the personal agent called. | Set the public origin to the address that personal agents call, with its base path. |
+| The application does not start: "has @RequirePoppySession, but …" | A handler has the annotation and `lumoauth.poppy.public-origin`, `lumoauth.client-id` or `lumoauth.client-secret` is missing. | Set the property that the message names. |
 | `LumoAuthRateLimitException` | Too many requests, or too many failed sign-in attempts from one IP address. | Wait for `retryAfter()`, then retry. |
-| `LumoAuthConfigException` at build time | A required setting is missing, such as the org ID, a credential or the agent's client ID. | Set the environment variable or the builder option that the message names. |
+| `LumoAuthConfigException` at build time | A required setting is missing, such as the org ID, a credential or the agent's client ID. Or the custom domain carries a path. | Set the environment variable or the builder option that the message names. Give the custom domain as a host name. |
+| 404 on every organization route of a custom domain | The client has the domain as `baseUrl`, so it sends `/orgs/{orgId}/...` paths, which a custom domain does not serve. | Set `customDomain` in place of `baseUrl`. |
 
 ## Versioning and compatibility
 
 | | Supported |
 |---|---|
-| SDK version | 1.6.0 |
+| SDK version | The latest release. [Maven Central](https://central.sonatype.com/artifact/io.lumoauth/lumo-auth-java/versions) lists every version, and [`release-notes`](release-notes) describes each one. |
 | Minimum LumoAuth server API | 1.0.0 |
 | Java | 17, 21 and newer (CI tests on 17 and 21) |
-| Spring Boot | 4.x, built against 4.1 (since 1.3.0) |
+| Spring Boot | 4.x, built against 4.1 |
 | Runtime dependencies | `jackson-databind` only for the core; the starter adds `spring-boot-starter` |
 | Java modules | Automatic-Module-Name `io.lumoauth` and `io.lumoauth.spring` |
 

@@ -1,5 +1,7 @@
 package io.lumoauth.aauth;
 
+import io.lumoauth.model.Models;
+
 import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
@@ -35,5 +37,12 @@ public record IncomingRequest(String method, URI uri, Map<String, String> header
             host = uri.getHost() + (uri.getPort() == -1 ? "" : ":" + uri.getPort());
         }
         return host.toLowerCase(Locale.ROOT);
+    }
+
+    /** The method, the address and the header names. Header values and the body are never printed. */
+    @Override
+    public String toString() {
+        return "IncomingRequest[method=" + method + ", uri=" + uri + ", headers=" + Models.names(headers)
+            + ", body=" + (body == null ? "absent" : body.length + " bytes") + "]";
     }
 }

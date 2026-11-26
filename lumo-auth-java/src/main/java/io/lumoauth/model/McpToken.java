@@ -7,4 +7,11 @@ public record McpToken(String accessToken, String tokenType, int expiresIn, Stri
     public List<String> scopes() {
         return Models.splitScopes(scope);
     }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "McpToken[accessToken=" + Models.secret(accessToken) + ", tokenType=" + tokenType + ", expiresIn=" + expiresIn
+            + ", scope=" + scope + "]";
+    }
 }

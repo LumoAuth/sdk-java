@@ -52,6 +52,9 @@ public class LumoAuthLoginAutoConfiguration {
     /** The LumoAuth client registration for the configured organization. */
     public static ClientRegistration clientRegistration(LumoAuthProperties props) {
         String issuer = props.issuer();
+        // On the platform host the endpoints hang off the issuer. With a custom domain the issuer is
+        // the bare domain and the endpoints are under /api/v1.
+        String api = props.apiBaseUrl();
         LumoAuthProperties.Login login = props.getLogin();
         boolean confidential = login.getClientSecret() != null && !login.getClientSecret().isBlank();
         ClientRegistration.Builder builder = ClientRegistration.withRegistrationId(login.getRegistrationId())
@@ -61,13 +64,13 @@ public class LumoAuthLoginAutoConfiguration {
             .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
             .redirectUri("{baseUrl}/login/oauth2/code/{registrationId}")
             .scope(login.getScopes())
-            .authorizationUri(issuer + "/oauth/authorize")
-            .tokenUri(issuer + "/oauth/token")
-            .userInfoUri(issuer + "/oauth/userinfo")
+            .authorizationUri(api + "/oauth/authorize")
+            .tokenUri(api + "/oauth/token")
+            .userInfoUri(api + "/oauth/userinfo")
             .userNameAttributeName(IdTokenClaimNames.SUB)
-            .jwkSetUri(issuer + "/.well-known/jwks.json")
+            .jwkSetUri(api + "/.well-known/jwks.json")
             .issuerUri(issuer)
-            .providerConfigurationMetadata(Map.of("end_session_endpoint", issuer + "/oauth/logout"))
+            .providerConfigurationMetadata(Map.of("end_session_endpoint", api + "/oauth/logout"))
             .clientName("LumoAuth");
         return builder.build();
     }

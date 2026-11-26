@@ -24,8 +24,10 @@ public class LumoAuthHealthIndicator extends AbstractHealthIndicator {
 
     @Override
     protected void doHealthCheck(Health.Builder builder) {
-        String path = lumo.orgId().map(org -> lumo.orgPath("/.well-known/openid-configuration"))
-            .orElse("/.well-known/aauth-issuer");
+        // The organization's discovery document. On a custom domain it needs no org ID.
+        String path = lumo.orgId().isPresent() || lumo.customDomain().isPresent()
+            ? lumo.orgPath("/.well-known/openid-configuration")
+            : "/.well-known/aauth-issuer";
         try {
             Map<String, Object> document = lumo.requestMap("GET", path, null);
             builder.up()

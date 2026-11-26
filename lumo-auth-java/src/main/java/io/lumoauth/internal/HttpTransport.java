@@ -43,7 +43,11 @@ import javax.net.ssl.X509TrustManager;
  *   <li>maps error statuses onto the exception taxonomy, reading
  *       {@code error / code / error_description / message} out of JSON bodies;</li>
  *   <li>wraps transport failures in {@link LumoAuthNetworkException};</li>
- *   <li>decodes successful JSON responses.</li>
+ *   <li>decodes successful JSON responses;</li>
+ *   <li>decides how a route becomes a URL. On the platform host an organization's routes start
+ *       with {@code /orgs/{orgId}}. On the organization's custom domain they do not: see
+ *       {@link #customDomainPath}. {@link #resolve}, {@link #orgPath}, {@link #issuer} and the
+ *       request methods all follow that one rule.</li>
  * </ul>
  * Internal: obtain one through {@code LumoAuth.transport()}.
  */
@@ -51,7 +55,10 @@ public final class HttpTransport {
 
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
 
-    /** Everything a transport needs; {@code null} fields take their defaults. */
+    /**
+     * Everything a transport needs; {@code null} fields take their defaults. A {@code customDomain}
+     * that is set wins over {@code baseUrl}: the base URL is then not used for any request.
+     */
     public record Config(
         String baseUrl,
         String orgId,
@@ -61,11 +68,37 @@ public final class HttpTransport {
         HttpClient httpClient,
         boolean skipCertValidation,
         Map<String, String> headers,
-        String userAgent
+        String userAgent,
+        String customDomain
     ) {
+        /** A configuration without a custom domain. */
+        public Config(String baseUrl, String orgId, String apiKey, TokenProvider tokenProvider, Duration timeout,
+                      HttpClient httpClient, boolean skipCertValidation, Map<String, String> headers, String userAgent) {
+            this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent, null);
+        }
+
+        /**
+         * The settings without a credential: the API key and the token provider show only as present
+         * or absent, and the extra headers show only their names.
+         */
+        @Override
+        public String toString() {
+            return "Config[baseUrl=" + baseUrl + ", customDomain=" + customDomain + ", orgId=" + orgId
+                + ", apiKey=" + io.lumoauth.model.Models.secret(apiKey)
+                + ", tokenProvider=" + io.lumoauth.model.Models.secret(tokenProvider)
+                + ", timeout=" + timeout + ", skipCertValidation=" + skipCertValidation
+                + ", headers=" + io.lumoauth.model.Models.names(headers) + ", userAgent=" + userAgent + "]";
+        }
     }
 
+    /** The path segment that names the organization on the platform host. A custom domain has none. */
+    private static final String ORG_SEGMENT = "/orgs/{orgId}";
+
+    private static final String CUSTOM_DOMAIN_HINT =
+        "give a host name or an https:// origin without a path, for example \"auth.acme.com\"";
+
     private final String baseUrl;
+    private final String customDomain;
     private final String orgId;
     private final String apiKey;
     private final TokenProvider tokenProvider;
@@ -75,10 +108,15 @@ public final class HttpTransport {
     private final String userAgent;
 
     public HttpTransport(Config cfg) {
-        if (cfg.baseUrl() == null || cfg.baseUrl().isBlank()) {
-            throw new LumoAuthConfigException("a base URL is required");
+        this.customDomain = normalizeCustomDomain(cfg.customDomain());
+        if (customDomain != null) {
+            this.baseUrl = customDomain;
+        } else {
+            if (cfg.baseUrl() == null || cfg.baseUrl().isBlank()) {
+                throw new LumoAuthConfigException("a base URL is required");
+            }
+            this.baseUrl = stripTrailingSlash(cfg.baseUrl());
         }
-        this.baseUrl = stripTrailingSlash(cfg.baseUrl());
         this.orgId = emptyToNull(cfg.orgId());
         this.apiKey = emptyToNull(cfg.apiKey());
         this.tokenProvider = cfg.tokenProvider();
@@ -127,8 +165,24 @@ public final class HttpTransport {
 
     // ── Accessors ─────────────────────────────────────────────────────
 
+    /** The address that every request goes to: the custom domain when one is set, else the base URL. */
     public String baseUrl() {
         return baseUrl;
+    }
+
+    /** The organization's custom domain as {@code https://host[:port]}, or empty when none is set. */
+    public Optional<String> customDomain() {
+        return Optional.ofNullable(customDomain);
+    }
+
+    /**
+     * The organization's OAuth and OpenID Connect issuer: the value that its tokens name in
+     * {@code iss}. On the platform host it is {@code {baseUrl}/orgs/{orgId}/api/v1}. On a custom
+     * domain it is the bare domain. The AAuth issuer is not this value on a custom domain: it keeps
+     * the platform form, and the AAuth classes read it from the issuer metadata document.
+     */
+    public String issuer() {
+        return customDomain != null ? customDomain : baseUrl + orgPath("");
     }
 
     public Optional<String> orgId() {
@@ -158,30 +212,114 @@ public final class HttpTransport {
 
     // ── Route resolution ──────────────────────────────────────────────
 
-    /** Resolves a route name plus params to a concrete method and path, filling {orgId} from the client. */
+    /**
+     * Resolves a route name plus params to a concrete method and path, filling {orgId} from the
+     * client. On a custom domain the path has no {@code /orgs/{orgId}} segment and needs no org ID.
+     */
     public Routes.Route resolve(String routeName, Map<String, String> params) {
         Routes.Route route = Routes.get(routeName);
+        String template = customDomain != null ? customDomainPath(route.path()) : route.path();
         Map<String, String> filled = new LinkedHashMap<>();
         if (params != null) {
             filled.putAll(params);
         }
-        if (route.path().contains("{orgId}") && isBlank(filled.get("orgId"))) {
+        if (template.contains("{orgId}") && isBlank(filled.get("orgId"))) {
             if (orgId == null) {
                 throw new LumoAuthConfigException(
                     "org ID is required for \"" + routeName + "\" - pass orgId to the builder or set LUMOAUTH_ORG_ID");
             }
             filled.put("orgId", orgId);
         }
-        return new Routes.Route(route.method(), Routes.buildPath(route.path(), filled));
+        return new Routes.Route(route.method(), Routes.buildPath(template, filled));
     }
 
-    /** Prefixes a path with the org-scoped API base. */
+    /**
+     * Prefixes a path with the org-scoped API base: {@code /orgs/{orgId}/api/v1} on the platform
+     * host, {@code /api/v1} on a custom domain, where no org ID is needed.
+     */
     public String orgPath(String path) {
+        if (customDomain != null) {
+            return customDomainPath(Routes.ORG_SCOPED_PREFIX) + path;
+        }
         if (orgId == null) {
             throw new LumoAuthConfigException(
                 "org ID is required for this call - pass orgId to the builder or set LUMOAUTH_ORG_ID");
         }
         return Routes.buildPath(Routes.ORG_SCOPED_PREFIX, Map.of("orgId", orgId)) + path;
+    }
+
+    // ── Custom domains ────────────────────────────────────────────────
+
+    /**
+     * The custom-domain form of a path template: the template without its leading
+     * {@code /orgs/{orgId}} segment. A template without that segment is returned unchanged.
+     * This is the one rule for addresses on a custom domain.
+     */
+    public static String customDomainPath(String template) {
+        if (template.equals(ORG_SEGMENT)) {
+            return "";
+        }
+        return template.startsWith(ORG_SEGMENT + "/") ? template.substring(ORG_SEGMENT.length()) : template;
+    }
+
+    /**
+     * Checks a custom domain and gives it one form: {@code https://<lower-case host>[:port]}
+     * without a trailing slash. The value is a host name or an {@code https://} origin.
+     * {@code http://} is accepted only for {@code localhost}, {@code 127.0.0.1} and {@code [::1]}.
+     *
+     * @return the normalized origin, or null for a null or blank value, which means "not set"
+     * @throws LumoAuthConfigException for a value with a path, a query, a fragment or credentials,
+     *                                 and for any other value that is not such an origin
+     */
+    public static String normalizeCustomDomain(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String text = value.strip();
+        if (!text.contains("://")) {
+            text = "https://" + text;
+        }
+        URI uri;
+        try {
+            uri = new URI(text);
+        } catch (java.net.URISyntaxException e) {
+            throw new LumoAuthConfigException("customDomain is not a valid address: " + CUSTOM_DOMAIN_HINT);
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (host.isEmpty() || !(scheme.equals("https") || scheme.equals("http"))) {
+            throw new LumoAuthConfigException("customDomain is not a valid address: " + CUSTOM_DOMAIN_HINT);
+        }
+        if (uri.getRawUserInfo() != null) {
+            throw new LumoAuthConfigException("customDomain must not carry credentials: " + CUSTOM_DOMAIN_HINT);
+        }
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        if (!path.isEmpty() && !path.equals("/") || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw new LumoAuthConfigException(
+                "customDomain must not carry a path, a query or a fragment: " + CUSTOM_DOMAIN_HINT
+                    + ". On a custom domain no path has an /orgs/... segment");
+        }
+        if (scheme.equals("http") && !List.of("localhost", "127.0.0.1", "[::1]").contains(host)) {
+            throw new LumoAuthConfigException(
+                "customDomain must use https://. http:// is accepted only for localhost, 127.0.0.1 and [::1]");
+        }
+        return scheme + "://" + host + (uri.getPort() >= 0 ? ":" + uri.getPort() : "");
+    }
+
+    /**
+     * The path of a request on this transport. On a custom domain, a path that starts with the
+     * {@code /orgs/{orgId}} segment of the client's own organization loses that segment. Without a
+     * known org ID nothing is stripped: the transport never guesses.
+     */
+    private String requestPath(String path) {
+        if (customDomain == null || orgId == null) {
+            return path;
+        }
+        String own = Routes.buildPath(ORG_SEGMENT, Map.of("orgId", orgId));
+        if (path.equals(own)) {
+            return "";
+        }
+        return path.startsWith(own + "/") || path.startsWith(own + "?") ? path.substring(own.length()) : path;
     }
 
     // ── Calls ─────────────────────────────────────────────────────────
@@ -198,7 +336,10 @@ public final class HttpTransport {
         return sendNode(route.method(), route.path(), request);
     }
 
-    /** Sends to a path (joined to the base URL) or an absolute URL and decodes the response. */
+    /**
+     * Sends to a path (joined to the base URL) or an absolute URL and decodes the response. On a
+     * custom domain, give the path without the {@code /orgs/{orgId}} segment.
+     */
     public <T> T send(String method, String pathOrUrl, ApiRequest request, Class<T> type) {
         JsonNode node = sendNode(method, pathOrUrl, request);
         if (type == null || node == null) {
@@ -228,7 +369,7 @@ public final class HttpTransport {
     public HttpResponse<byte[]> sendRaw(String method, String pathOrUrl, ApiRequest request) {
         ApiRequest req = request == null ? ApiRequest.empty() : request;
         String target = pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
-            ? pathOrUrl : baseUrl + pathOrUrl;
+            ? pathOrUrl : baseUrl + requestPath(pathOrUrl);
         if (!req.queryParams().isEmpty()) {
             target += (target.contains("?") ? "&" : "?") + formEncode(req.queryParams());
         }

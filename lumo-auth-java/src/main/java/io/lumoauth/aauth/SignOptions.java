@@ -1,5 +1,7 @@
 package io.lumoauth.aauth;
 
+import io.lumoauth.model.Models;
+
 /**
  * Options for {@link AAuthSigner#signRequest}.
  *
@@ -42,5 +44,13 @@ public record SignOptions(byte[] body, String contentType, String agentToken, St
 
     public SignOptions nonce(String value) {
         return new SignOptions(body, contentType, agentToken, authorization, signatureKey, created, value);
+    }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "SignOptions[body=" + (body == null ? "absent" : body.length + " bytes") + ", contentType=" + contentType
+            + ", agentToken=" + Models.secret(agentToken) + ", authorization=" + Models.secret(authorization)
+            + ", signatureKey=" + signatureKey + ", created=" + created + ", nonce=" + nonce + "]";
     }
 }

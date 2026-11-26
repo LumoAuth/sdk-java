@@ -47,6 +47,19 @@ public final class Models {
         }
     }
 
+    /**
+     * For the {@code toString()} of a type that holds a credential: says whether the value is
+     * there, and never prints it.
+     */
+    public static String secret(Object value) {
+        return value == null || value instanceof String s && s.isEmpty() ? "absent" : "present";
+    }
+
+    /** For {@code toString()}: the names of headers or members, sorted, without their values. */
+    public static String names(Map<String, ?> map) {
+        return map == null ? "[]" : new java.util.TreeSet<>(map.keySet()).toString();
+    }
+
     /** Splits a space-separated OAuth scope string, dropping empties. */
     public static List<String> splitScopes(String scope) {
         if (scope == null || scope.isBlank()) {

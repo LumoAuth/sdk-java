@@ -65,4 +65,12 @@ public record TokenExchangeRequest(String subjectToken, String actorToken, Strin
     public TokenExchangeRequest resource(String value) {
         return new TokenExchangeRequest(subjectToken, actorToken, audience, scopes, subjectTokenType, actorTokenType, value);
     }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "TokenExchangeRequest[subjectToken=" + Models.secret(subjectToken) + ", actorToken=" + Models.secret(actorToken)
+            + ", audience=" + audience + ", scopes=" + scopes + ", subjectTokenType=" + subjectTokenType
+            + ", actorTokenType=" + actorTokenType + ", resource=" + resource + "]";
+    }
 }

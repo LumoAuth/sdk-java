@@ -18,7 +18,9 @@ import java.net.http.HttpClient;
  * <ul>
  *   <li>a {@link LumoAuth} client, always (without a credential when no API key
  *       and no {@link TokenProvider} bean is configured, so unauthenticated
- *       endpoints and bearer-token introspection still work);</li>
+ *       endpoints and bearer-token introspection still work). With
+ *       {@code lumoauth.client-id} and {@code lumoauth.client-secret} it can make the
+ *       Personal Agent Protocol calls ({@code lumo.poppy()});</li>
  *   <li>a {@link LumoAgent} when {@code lumoauth.agent.client-id} is set;</li>
  *   <li>an {@link AAuthClient} when {@code lumoauth.aauth.agent-identifier} is set.</li>
  * </ul>
@@ -35,8 +37,11 @@ public class LumoAuthAutoConfiguration {
                              ObjectProvider<HttpClient> httpClient) {
         LumoAuth.Builder builder = LumoAuth.builder()
             .baseUrl(firstNonBlank(props.getUrl(), System.getenv(LumoAuth.ENV_BASE_URL)))
+            .customDomain(firstNonBlank(props.getCustomDomain(), System.getenv(LumoAuth.ENV_CUSTOM_DOMAIN)))
             .orgId(firstNonBlank(props.getOrgId(), System.getenv(LumoAuth.ENV_ORG_ID)))
             .apiKey(firstNonBlank(props.getApiKey(), System.getenv(LumoAuth.ENV_API_KEY)))
+            .clientId(firstNonBlank(props.getClientId(), System.getenv(LumoAuth.ENV_CLIENT_ID)))
+            .clientSecret(firstNonBlank(props.getClientSecret(), System.getenv(LumoAuth.ENV_CLIENT_SECRET)))
             .timeout(props.getTimeout())
             .skipCertValidation(props.isSkipCertValidation())
             .userAgent(userAgent());
@@ -57,6 +62,7 @@ public class LumoAuthAutoConfiguration {
     public LumoAgent lumoAgent(LumoAuthProperties props, ObjectProvider<HttpClient> httpClient) {
         LumoAgent.Builder builder = LumoAgent.builder()
             .baseUrl(props.getUrl())
+            .customDomain(props.getCustomDomain())
             .orgId(props.getOrgId())
             .clientId(props.getAgent().getClientId())
             .clientSecret(props.getAgent().getClientSecret())
@@ -80,7 +86,9 @@ public class LumoAuthAutoConfiguration {
             .agentIdentifier(props.getAauth().getAgentIdentifier())
             .privateKeyPem(props.getAauth().getPrivateKeyPem())
             .kid(props.getAauth().getKid())
+            .issuer(props.getAauth().getIssuer())
             .baseUrl(props.getUrl())
+            .customDomain(props.getCustomDomain())
             .orgId(props.getOrgId())
             .timeout(props.getTimeout())
             .skipCertValidation(props.isSkipCertValidation());

@@ -22,4 +22,14 @@ public record AgentRegistration(
     public AgentRegistration withRaw(Map<String, Object> newRaw) {
         return new AgentRegistration(agentId, clientId, name, status, workloadIdentity, newRaw);
     }
+
+    /**
+     * The typed fields and the member names of the raw answer. The raw values are never printed:
+     * a registration answer can carry a secret that LumoAuth shows once.
+     */
+    @Override
+    public String toString() {
+        return "AgentRegistration[agentId=" + agentId + ", clientId=" + clientId + ", name=" + name + ", status=" + status
+            + ", workloadIdentity=" + workloadIdentity + ", raw=" + Models.names(raw) + "]";
+    }
 }

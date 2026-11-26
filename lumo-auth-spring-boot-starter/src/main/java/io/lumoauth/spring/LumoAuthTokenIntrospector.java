@@ -60,7 +60,8 @@ public class LumoAuthTokenIntrospector implements OpaqueTokenIntrospector {
             authorities.add(new SimpleGrantedAuthority(settings.getCapabilityAuthorityPrefix() + capability));
         }
         if (settings.isPermissionsAsAuthorities()) {
-            LumoAuth asUser = LumoAuth.builder().baseUrl(lumo.baseUrl()).orgId(lumo.orgId().orElse(null))
+            LumoAuth asUser = LumoAuth.builder().baseUrl(lumo.baseUrl())
+                .customDomain(lumo.customDomain().orElse(null)).orgId(lumo.orgId().orElse(null))
                 .apiKey(null).accessToken(token)
                 .httpClient(lumo.transport().httpClient()).timeout(lumo.transport().timeout()).build();
             for (String slug : asUser.permissions().listSlugs()) {

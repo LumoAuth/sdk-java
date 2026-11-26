@@ -1,5 +1,6 @@
 package io.lumoauth.aauth;
 
+import io.lumoauth.Routes;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.internal.ApiRequest;
@@ -115,7 +116,12 @@ public final class AAuthVerifier {
             string(claims, "scope"), confirmation, act, claims);
     }
 
-    /** Retrieves an AAuth issuer's signing keys from {@code {issuer}/aauth/jwks.json}. */
+    /**
+     * Retrieves an AAuth issuer's signing keys from {@code {issuer}/aauth/jwks.json}. The AAuth
+     * issuer has the platform form, {@code https://app.lumoauth.dev/orgs/acme-corp/api/v1}, also for
+     * an organization with a custom domain. A resource server that knows only the custom domain
+     * uses {@link JwksCache#forCustomDomain}.
+     */
     public static Jwks fetchIssuerJwks(String issuer, HttpClient httpClient) {
         HttpTransport transport = new HttpTransport(new HttpTransport.Config(
             issuer, null, null, null, null, httpClient, false, null, null));
@@ -124,6 +130,20 @@ public final class AAuthVerifier {
             throw new LumoAuthValidationException("the issuer JWKS contains no keys");
         }
         return jwks;
+    }
+
+    /**
+     * Reads the AAuth issuer of an organization from its AAuth issuer metadata document. With a
+     * custom domain this is the only source: LumoAuth names the AAuth issuer with the platform
+     * address on every host, so the issuer cannot be derived from the domain.
+     */
+    static String discoverIssuer(HttpTransport transport) {
+        AAuthIssuerMetadata metadata = transport.call(Routes.AAUTH_ISSUER_METADATA, null,
+            ApiRequest.empty().noAuth(), AAuthIssuerMetadata.class);
+        if (metadata == null || metadata.issuer() == null || metadata.issuer().isBlank()) {
+            throw new LumoAuthValidationException("the AAuth issuer metadata document names no issuer");
+        }
+        return metadata.issuer();
     }
 
     // ── Internal ──────────────────────────────────────────────────────

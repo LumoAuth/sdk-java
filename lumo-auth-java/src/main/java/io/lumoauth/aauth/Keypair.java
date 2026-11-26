@@ -1,5 +1,7 @@
 package io.lumoauth.aauth;
 
+import io.lumoauth.model.Models;
+
 /**
  * A freshly generated AAuth signing key.
  *
@@ -9,4 +11,11 @@ package io.lumoauth.aauth;
  * @param jwks          a key set ready to publish at {@code /.well-known/jwks.json}
  */
 public record Keypair(String privateKeyPem, String publicKeyPem, Jwk jwk, Jwks jwks) {
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "Keypair[privateKeyPem=" + Models.secret(privateKeyPem) + ", publicKeyPem=" + publicKeyPem
+            + ", jwk=" + jwk + ", jwks=" + jwks + "]";
+    }
 }

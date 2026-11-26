@@ -13,6 +13,7 @@ import io.lumoauth.resources.DelegationResource;
 import io.lumoauth.resources.JitResource;
 import io.lumoauth.resources.McpResource;
 import io.lumoauth.resources.PermissionsResource;
+import io.lumoauth.resources.PoppyResource;
 import io.lumoauth.resources.ZanzibarResource;
 
 import java.net.http.HttpClient;
@@ -54,6 +55,9 @@ public final class LumoAuth {
     public static final String ENV_BASE_URL = "LUMOAUTH_URL";
     public static final String ENV_ORG_ID = "LUMOAUTH_ORG_ID";
     public static final String ENV_API_KEY = "LUMOAUTH_API_KEY";
+    public static final String ENV_CUSTOM_DOMAIN = "LUMOAUTH_CUSTOM_DOMAIN";
+    public static final String ENV_CLIENT_ID = "LUMOAUTH_CLIENT_ID";
+    public static final String ENV_CLIENT_SECRET = "LUMOAUTH_CLIENT_SECRET";
 
     private final HttpTransport http;
     private final AuthResource auth;
@@ -65,8 +69,9 @@ public final class LumoAuth {
     private final JitResource jit;
     private final ApprovalsResource approvals;
     private final McpResource mcp;
+    private final PoppyResource poppy;
 
-    private LumoAuth(HttpTransport http) {
+    private LumoAuth(HttpTransport http, String clientId, String clientSecret) {
         this.http = http;
         this.auth = new AuthResource(http);
         this.permissions = new PermissionsResource(http);
@@ -77,6 +82,7 @@ public final class LumoAuth {
         this.jit = new JitResource(http);
         this.approvals = new ApprovalsResource(http);
         this.mcp = new McpResource(http, auth);
+        this.poppy = new PoppyResource(http, clientId, clientSecret);
     }
 
     public static Builder builder() {
@@ -135,11 +141,38 @@ public final class LumoAuth {
         return mcp;
     }
 
+    /**
+     * Personal Agent Protocol: verify the requests that personal agents send to your API, and look up
+     * or end their Sessions. Needs {@link Builder#clientId} and {@link Builder#clientSecret}.
+     */
+    public PoppyResource poppy() {
+        return poppy;
+    }
+
     // ── Configuration ─────────────────────────────────────────────────
 
-    /** The configured instance URL, without a trailing slash. */
+    /**
+     * The address that every request goes to, without a trailing slash: the custom domain when one
+     * is set, else the configured instance URL.
+     */
     public String baseUrl() {
         return http.baseUrl();
+    }
+
+    /** The organization's custom domain as {@code https://host[:port]}, or empty when none is set. */
+    public Optional<String> customDomain() {
+        return http.customDomain();
+    }
+
+    /**
+     * The organization's OAuth and OpenID Connect issuer: the value that its access tokens and ID
+     * tokens name in {@code iss}. On the platform host it is {@code {baseUrl}/orgs/{orgId}/api/v1},
+     * which needs the org ID. On a custom domain it is the bare domain, for example
+     * {@code https://auth.acme.com}. AAuth is the exception: its issuer keeps the platform form on
+     * every host, see {@link io.lumoauth.aauth.AAuthClient#issuer()}.
+     */
+    public String issuer() {
+        return http.issuer();
     }
 
     /** The configured organization slug. */
@@ -159,6 +192,10 @@ public final class LumoAuth {
      * JSON response into {@code type} (null to discard it). The path is joined
      * to the base URL; an absolute URL is used as-is. Non-2xx responses become
      * the typed exceptions in {@link io.lumoauth.errors}.
+     *
+     * <p>On a custom domain, give the path without the {@code /orgs/{orgId}} segment, or build it
+     * with {@link #orgPath}, which leaves the segment out there. A path that starts with the
+     * segment of this client's own organization loses it, when the client has an org ID.
      *
      * <pre>{@code
      * Map<String, Object> page = lumo.request("GET", lumo.orgPath("/admin/users"), null, Map.class);
@@ -190,6 +227,7 @@ public final class LumoAuth {
      * Prefixes a path with this client's org-scoped API base, so callers
      * building requests by hand do not hardcode the layout:
      * {@code lumo.orgPath("/admin/users")} is {@code /orgs/acme-corp/api/v1/admin/users}.
+     * On a custom domain it is {@code /api/v1/admin/users}, and no org ID is needed.
      */
     public String orgPath(String path) {
         return http.orgPath(path);
@@ -233,6 +271,11 @@ public final class LumoAuth {
      * @param httpClient     this client's underlying HTTP client
      */
     public record ApiClientConfig(String basePath, Map<String, String> defaultHeaders, HttpClient httpClient) {
+        /** The base path and the names of the headers. The header values are the credential and are never printed. */
+        @Override
+        public String toString() {
+            return "ApiClientConfig[basePath=" + basePath + ", defaultHeaders=" + io.lumoauth.model.Models.names(defaultHeaders) + "]";
+        }
     }
 
     // ── Builder ───────────────────────────────────────────────────────
@@ -242,6 +285,9 @@ public final class LumoAuth {
         private String baseUrl = System.getenv(ENV_BASE_URL);
         private String orgId = System.getenv(ENV_ORG_ID);
         private String apiKey = System.getenv(ENV_API_KEY);
+        private String customDomain = System.getenv(ENV_CUSTOM_DOMAIN);
+        private String clientId = System.getenv(ENV_CLIENT_ID);
+        private String clientSecret = System.getenv(ENV_CLIENT_SECRET);
         private TokenProvider tokenProvider;
         private Duration timeout;
         private HttpClient httpClient;
@@ -259,7 +305,22 @@ public final class LumoAuth {
             return this;
         }
 
-        /** The organization slug, required for org-scoped endpoints. Defaults to {@code $LUMOAUTH_ORG_ID}. */
+        /**
+         * The organization's custom domain: a host name or an {@code https://} origin, such as
+         * {@code auth.acme.com}. Every request then goes to that domain, no path carries the
+         * {@code /orgs/{orgId}} segment, and the org ID is not needed. A custom domain wins over
+         * {@link #baseUrl}. A value with a path, a query, a fragment or credentials fails in
+         * {@link #build}. A blank value means "not set". Defaults to {@code $LUMOAUTH_CUSTOM_DOMAIN}.
+         */
+        public Builder customDomain(String value) {
+            this.customDomain = value;
+            return this;
+        }
+
+        /**
+         * The organization slug, required for org-scoped endpoints on the platform host. Not needed
+         * with a {@link #customDomain}. Defaults to {@code $LUMOAUTH_ORG_ID}.
+         */
         public Builder orgId(String value) {
             this.orgId = value;
             return this;
@@ -268,6 +329,23 @@ public final class LumoAuth {
         /** Authenticates with a tenant API key, sent as {@code X-API-Key}. Defaults to {@code $LUMOAUTH_API_KEY}. */
         public Builder apiKey(String value) {
             this.apiKey = value;
+            return this;
+        }
+
+        /**
+         * The client ID of a confidential application of your organization. The Personal Agent
+         * Protocol calls ({@link LumoAuth#poppy()}) authenticate with it and with {@link #clientSecret},
+         * and the application's allowed scopes must include {@code poppy:verify}. No other call
+         * uses it. Defaults to {@code $LUMOAUTH_CLIENT_ID}.
+         */
+        public Builder clientId(String value) {
+            this.clientId = value;
+            return this;
+        }
+
+        /** The client secret that belongs to {@link #clientId}. Defaults to {@code $LUMOAUTH_CLIENT_SECRET}. */
+        public Builder clientSecret(String value) {
+            this.clientSecret = value;
             return this;
         }
 
@@ -326,16 +404,23 @@ public final class LumoAuth {
         HttpTransport.Config toConfig() {
             String url = baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl;
             return new HttpTransport.Config(url, orgId, apiKey, tokenProvider, timeout, httpClient,
-                skipCertValidation, headers, userAgent);
+                skipCertValidation, headers, userAgent, customDomain);
         }
 
-        /** Builds the client, failing with {@link LumoAuthConfigException} when no credential is configured. */
+        /**
+         * Builds the client, failing with {@link LumoAuthConfigException} when no credential is
+         * configured. A client ID with its client secret counts as a credential: a service that only
+         * makes the Personal Agent Protocol calls needs nothing else.
+         */
         public LumoAuth build() {
-            if (!credentialOptional && (apiKey == null || apiKey.isBlank()) && tokenProvider == null) {
+            boolean hasClientCredentials = clientId != null && !clientId.isBlank()
+                && clientSecret != null && !clientSecret.isEmpty();
+            if (!credentialOptional && (apiKey == null || apiKey.isBlank()) && tokenProvider == null
+                && !hasClientCredentials) {
                 throw new LumoAuthConfigException(
                     "a credential is required: pass apiKey (or set LUMOAUTH_API_KEY), accessToken, or tokenProvider");
             }
-            return new LumoAuth(new HttpTransport(toConfig()));
+            return new LumoAuth(new HttpTransport(toConfig()), clientId, clientSecret);
         }
     }
 }

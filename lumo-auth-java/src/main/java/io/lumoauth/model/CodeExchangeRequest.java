@@ -22,4 +22,11 @@ public record CodeExchangeRequest(String code, String redirectUri, String client
     public CodeExchangeRequest codeVerifier(String value) {
         return new CodeExchangeRequest(code, redirectUri, clientId, clientSecret, value);
     }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "CodeExchangeRequest[code=" + Models.secret(code) + ", redirectUri=" + redirectUri + ", clientId=" + clientId
+            + ", clientSecret=" + Models.secret(clientSecret) + ", codeVerifier=" + Models.secret(codeVerifier) + "]";
+    }
 }

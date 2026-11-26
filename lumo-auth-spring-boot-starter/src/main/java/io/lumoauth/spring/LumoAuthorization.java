@@ -159,6 +159,7 @@ public class LumoAuthorization {
     private LumoAuth userClient(String token) {
         return LumoAuth.builder()
             .baseUrl(lumo.baseUrl())
+            .customDomain(lumo.customDomain().orElse(null))
             .orgId(lumo.orgId().orElse(null))
             .apiKey(null)
             .accessToken(token)

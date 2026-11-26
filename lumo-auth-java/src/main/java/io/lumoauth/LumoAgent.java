@@ -60,6 +60,7 @@ public final class LumoAgent implements ConfidentialClient {
     static final Duration REFRESH_BUFFER = Duration.ofSeconds(60);
 
     private final String baseUrl;
+    private final String customDomain;
     private final String orgId;
     private final String clientId;
     private final String clientSecret;
@@ -79,7 +80,7 @@ public final class LumoAgent implements ConfidentialClient {
         while (url.endsWith("/")) {
             url = url.substring(0, url.length() - 1);
         }
-        this.baseUrl = url;
+        String domain = firstNonBlank(b.customDomain, System.getenv(LumoAuth.ENV_CUSTOM_DOMAIN), null);
         this.orgId = firstNonBlank(b.orgId, System.getenv(LumoAuth.ENV_ORG_ID), null);
         this.clientId = firstNonBlank(b.clientId, System.getenv(ENV_CLIENT_ID), null);
         this.clientSecret = firstNonBlank(b.clientSecret, System.getenv(ENV_CLIENT_SECRET), null);
@@ -91,7 +92,8 @@ public final class LumoAgent implements ConfidentialClient {
                     + "or pass clientId and clientSecret to the builder");
         }
         LumoAuth.Builder clientBuilder = LumoAuth.builder()
-            .baseUrl(baseUrl)
+            .baseUrl(url)
+            .customDomain(domain)
             .orgId(orgId)
             .apiKey(null)
             .tokenProvider(this::accessToken)
@@ -102,6 +104,9 @@ public final class LumoAgent implements ConfidentialClient {
             clientBuilder.userAgent(b.userAgent);
         }
         this.client = clientBuilder.build();
+        // With a custom domain the client's base URL is that domain.
+        this.baseUrl = client.baseUrl();
+        this.customDomain = client.customDomain().orElse(null);
     }
 
     public static Builder builder() {
@@ -144,9 +149,16 @@ public final class LumoAgent implements ConfidentialClient {
         return client;
     }
 
+    /** The address that every request goes to: the custom domain when one is set, else the instance URL. */
     @Override
     public String baseUrl() {
         return baseUrl;
+    }
+
+    /** The organization's custom domain as {@code https://host[:port]}, or null when none is set. */
+    @Override
+    public String customDomain() {
+        return customDomain;
     }
 
     @Override
@@ -402,6 +414,7 @@ public final class LumoAgent implements ConfidentialClient {
     /** Builds a {@link LumoAgent}. Every field falls back to an environment variable when left unset. */
     public static final class Builder {
         private String baseUrl;
+        private String customDomain;
         private String orgId;
         private String clientId;
         private String clientSecret;
@@ -421,7 +434,17 @@ public final class LumoAgent implements ConfidentialClient {
             return this;
         }
 
-        /** The organization slug. Defaults to {@code $LUMOAUTH_ORG_ID}. */
+        /**
+         * The organization's custom domain, such as {@code auth.acme.com}. It wins over
+         * {@link #baseUrl}, no path then carries the organization, and the org ID is not needed.
+         * Defaults to {@code $LUMOAUTH_CUSTOM_DOMAIN}.
+         */
+        public Builder customDomain(String value) {
+            this.customDomain = value;
+            return this;
+        }
+
+        /** The organization slug. Not needed with a {@link #customDomain}. Defaults to {@code $LUMOAUTH_ORG_ID}. */
         public Builder orgId(String value) {
             this.orgId = value;
             return this;

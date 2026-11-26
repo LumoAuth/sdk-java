@@ -104,6 +104,7 @@ public final class JitContext implements AutoCloseable {
         this.delegatedToken = delegatedToken;
         this.client = LumoAuth.builder()
             .baseUrl(source.baseUrl())
+            .customDomain(source.customDomain())
             .orgId(source.orgId())
             .apiKey(null)
             .tokenProvider(this::bearer)

@@ -13,7 +13,7 @@
     <packaging>jar</packaging>
 
     <name>LumoAuth Spring Boot Starter</name>
-    <description>Spring Boot auto-configuration for the LumoAuth Java SDK: LumoAuth / LumoAgent beans bound to lumoauth.* properties, bearer-token resolution and OIDC login for Spring Security, @RequirePermission method security, and an actuator health indicator.</description>
+    <description>Spring Boot auto-configuration for the LumoAuth Java SDK: LumoAuth / LumoAgent beans bound to lumoauth.* properties, bearer-token resolution and OIDC login for Spring Security, @RequirePermission method security, @RequirePoppySession for requests from personal agents, and an actuator health indicator.</description>
     <url>https://github.com/lumoauth/sdk-java</url>
 
     <properties>
@@ -56,6 +56,11 @@
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-web</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-webmvc</artifactId>
             <optional>true</optional>
         </dependency>
         <dependency>

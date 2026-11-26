@@ -10,6 +10,14 @@ public interface TokenSource {
 
     String orgId();
 
+    /**
+     * The organization's custom domain, or null when it has none. With a custom domain,
+     * {@link #baseUrl} is that domain and no request path carries the organization.
+     */
+    default String customDomain() {
+        return null;
+    }
+
     /** A valid access token, authenticating or refreshing as needed. */
     String accessToken();
 }

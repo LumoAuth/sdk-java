@@ -27,4 +27,12 @@ public record TokenResponse(
     public Optional<String> idTokenOpt() {
         return Optional.ofNullable(Models.blankToNull(idToken));
     }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "TokenResponse[accessToken=" + Models.secret(accessToken) + ", refreshToken=" + Models.secret(refreshToken)
+            + ", idToken=" + Models.secret(idToken) + ", tokenType=" + tokenType + ", expiresIn=" + expiresIn
+            + ", scope=" + scope + ", issuedTokenType=" + issuedTokenType + "]";
+    }
 }

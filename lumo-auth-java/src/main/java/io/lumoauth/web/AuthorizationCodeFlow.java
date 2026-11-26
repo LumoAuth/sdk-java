@@ -39,6 +39,15 @@ public final class AuthorizationCodeFlow {
 
     /** The per-login state carried across the redirect. Store it server-side; it holds the PKCE verifier. */
     public record PendingLogin(String state, String codeVerifier, String redirectUri, String returnTo, String authorizationUrl) {
+        /** The record without the state, the PKCE verifier and the query of the authorization URL. */
+        @Override
+        public String toString() {
+            String address = authorizationUrl == null ? null
+                : authorizationUrl.contains("?") ? authorizationUrl.substring(0, authorizationUrl.indexOf('?')) : authorizationUrl;
+            return "PendingLogin[state=" + io.lumoauth.model.Models.secret(state) + ", codeVerifier="
+                + io.lumoauth.model.Models.secret(codeVerifier) + ", redirectUri=" + redirectUri + ", returnTo=" + returnTo
+                + ", authorizationUrl=" + address + "]";
+        }
     }
 
     /** A signed-in user: their UserInfo claims and the tokens issued for them. */
@@ -151,6 +160,7 @@ public final class AuthorizationCodeFlow {
     public LumoAuth clientFor(SignedIn session) {
         return LumoAuth.builder()
             .baseUrl(lumo.baseUrl())
+            .customDomain(lumo.customDomain().orElse(null))
             .orgId(lumo.orgId().orElse(null))
             .apiKey(null)
             .accessToken(session.tokens().accessToken())

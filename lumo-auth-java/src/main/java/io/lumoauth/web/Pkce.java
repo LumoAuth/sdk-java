@@ -15,6 +15,11 @@ public final class Pkce {
 
     /** A generated verifier/challenge pair. */
     public record Pair(String verifier, String challenge) {
+        /** The challenge. The verifier is a secret and shows only as present or absent. */
+        @Override
+        public String toString() {
+            return "Pair[verifier=" + io.lumoauth.model.Models.secret(verifier) + ", challenge=" + challenge + "]";
+        }
     }
 
     private Pkce() {

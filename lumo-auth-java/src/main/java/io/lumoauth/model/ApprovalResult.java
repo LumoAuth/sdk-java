@@ -73,4 +73,12 @@ public record ApprovalResult(
     public Optional<Instant> expiresAtInstant() {
         return Models.parseInstant(expiresAt);
     }
+
+    /** The record without the approval token, which shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "ApprovalResult[status=" + status + ", token=" + Models.secret(token) + ", taskId=" + taskId + ", impact=" + impact
+            + ", reason=" + reason + ", expiresAt=" + expiresAt + ", respondedAt=" + respondedAt + ", approvedBy=" + approvedBy
+            + ", message=" + message + "]";
+    }
 }

@@ -74,6 +74,10 @@ public final class Routes {
     public static final String PERMISSIONS_CHECK_ANY = "permissions.checkAny";
     public static final String PERMISSIONS_CHECK_BULK = "permissions.checkBulk";
     public static final String PERMISSIONS_LIST = "permissions.list";
+    // ── poppy: Personal Agent Protocol (Poppy 1.0): an organization's own API asks LumoAuth to verify the Poppy-Session header of a request that a personal agent sent it, and looks up or ends Sessions. Called with the credentials of a confidential application whose allowed scopes include poppy:verify, never with a user or agent token
+    public static final String POPPY_END_SESSION = "poppy.endSession";
+    public static final String POPPY_GET_SESSION_STATUS = "poppy.getSessionStatus";
+    public static final String POPPY_VERIFY_REQUEST = "poppy.verifyRequest";
     // ── webauth: Sign-in helpers for applications that render their own sign-in form
     public static final String WEB_CHECK_EMAIL = "web.checkEmail";
     public static final String WEB_MAGIC_LINK = "web.magicLink";
@@ -122,6 +126,9 @@ public final class Routes {
         Map.entry("permissions.checkAny", new Route("POST", "/api/v1/authz/check-any")),
         Map.entry("permissions.checkBulk", new Route("POST", "/api/v1/authz/check-bulk")),
         Map.entry("permissions.list", new Route("GET", "/api/v1/authz/permissions")),
+        Map.entry("poppy.endSession", new Route("POST", "/orgs/{orgId}/api/v1/poppy/sessions/end")),
+        Map.entry("poppy.getSessionStatus", new Route("POST", "/orgs/{orgId}/api/v1/poppy/sessions/status")),
+        Map.entry("poppy.verifyRequest", new Route("POST", "/orgs/{orgId}/api/v1/poppy/sessions/verify")),
         Map.entry("web.checkEmail", new Route("POST", "/orgs/{orgId}/api/v1/oauth/check-email")),
         Map.entry("web.magicLink", new Route("POST", "/orgs/{orgId}/api/v1/oauth/magic-link")),
         Map.entry("zanzibar.check", new Route("POST", "/api/v1/authz/zanzibar/check")),

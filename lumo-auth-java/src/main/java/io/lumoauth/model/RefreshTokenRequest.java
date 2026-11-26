@@ -23,4 +23,11 @@ public record RefreshTokenRequest(String refreshToken, String clientId, String c
     public RefreshTokenRequest scopes(List<String> value) {
         return new RefreshTokenRequest(refreshToken, clientId, clientSecret, value);
     }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "RefreshTokenRequest[refreshToken=" + Models.secret(refreshToken) + ", clientId=" + clientId
+            + ", clientSecret=" + Models.secret(clientSecret) + ", scopes=" + scopes + "]";
+    }
 }

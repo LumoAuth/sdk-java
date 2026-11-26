@@ -53,6 +53,12 @@ public final class DelegationChain {
             return new UserTokens(token.accessToken(), token.refreshToken(), Instant.now().plus(expiresIn), token.scopes());
         }
 
+        @Override
+        public String toString() {
+            return "UserTokens[accessToken=" + io.lumoauth.model.Models.secret(accessToken) + ", refreshToken="
+                + io.lumoauth.model.Models.secret(refreshToken) + ", expiresAt=" + expiresAt + ", scopes=" + scopes + "]";
+        }
+
         boolean expired() {
             return expiresAt != null && Instant.now().isAfter(expiresAt);
         }
@@ -75,6 +81,7 @@ public final class DelegationChain {
         this.redirectUri = redirectUri;
         this.client = LumoAuth.builder()
             .baseUrl(agent.baseUrl())
+            .customDomain(agent.customDomain())
             .orgId(agent.orgId())
             .apiKey(null)
             .withoutCredential()

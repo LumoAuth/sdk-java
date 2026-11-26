@@ -1,5 +1,7 @@
 package io.lumoauth.spring;
 
+import io.lumoauth.Routes;
+import io.lumoauth.internal.HttpTransport;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
@@ -20,6 +22,9 @@ import java.util.List;
  *     client-id: lumo_abc
  *     client-secret: ${LUMOAUTH_CLIENT_SECRET}
  * </pre>
+ *
+ * <p>An API that personal agents call sets {@code lumoauth.client-id}, {@code lumoauth.client-secret}
+ * and {@code lumoauth.poppy.public-origin}; see {@link RequirePoppySession}.
  */
 @ConfigurationProperties(prefix = "lumoauth")
 public class LumoAuthProperties {
@@ -27,11 +32,27 @@ public class LumoAuthProperties {
     /** LumoAuth instance URL (US: https://app.lumoauth.dev, EU: https://eu.app.lumoauth.dev). */
     private String url;
 
-    /** Organization slug, required for org-scoped calls (ABAC, agents, JIT, approvals, OAuth). */
+    /** Organization slug, required for org-scoped calls (ABAC, agents, JIT, approvals, OAuth). Not needed with custom-domain. */
     private String orgId;
+
+    /**
+     * The organization's custom domain: a host name or an https:// origin, for example auth.acme.com.
+     * Every request then goes to that domain, no path carries /orgs/{org-id}, and the issuer is the
+     * bare domain. It wins over url.
+     */
+    private String customDomain;
 
     /** Organization API key, sent as X-API-Key. Without it the LumoAuth bean can only call unauthenticated endpoints. */
     private String apiKey;
+
+    /**
+     * Client ID of a confidential application of the organization. The Personal Agent Protocol calls
+     * authenticate with it, and the application's allowed scopes must include poppy:verify.
+     */
+    private String clientId;
+
+    /** Client secret that belongs to client-id. */
+    private String clientSecret;
 
     /** Per-request timeout. */
     private Duration timeout = Duration.ofSeconds(30);
@@ -43,6 +64,7 @@ public class LumoAuthProperties {
     private final Aauth aauth = new Aauth();
     private final Login login = new Login();
     private final Security security = new Security();
+    private final Poppy poppy = new Poppy();
 
     public String getUrl() {
         return url;
@@ -60,12 +82,36 @@ public class LumoAuthProperties {
         this.orgId = orgId;
     }
 
+    public String getCustomDomain() {
+        return customDomain;
+    }
+
+    public void setCustomDomain(String customDomain) {
+        this.customDomain = customDomain;
+    }
+
     public String getApiKey() {
         return apiKey;
     }
 
     public void setApiKey(String apiKey) {
         this.apiKey = apiKey;
+    }
+
+    public String getClientId() {
+        return clientId;
+    }
+
+    public void setClientId(String clientId) {
+        this.clientId = clientId;
+    }
+
+    public String getClientSecret() {
+        return clientSecret;
+    }
+
+    public void setClientSecret(String clientSecret) {
+        this.clientSecret = clientSecret;
     }
 
     public Duration getTimeout() {
@@ -100,13 +146,52 @@ public class LumoAuthProperties {
         return security;
     }
 
-    /** The organization's OAuth / OIDC issuer: {@code {url}/orgs/{orgId}/api/v1}. */
+    public Poppy getPoppy() {
+        return poppy;
+    }
+
+    /**
+     * The organization's OAuth / OIDC issuer: {@code {url}/orgs/{orgId}/api/v1} on the platform host,
+     * the bare domain with a custom domain. The AAuth issuer is another value: it keeps the platform
+     * form on every host ({@code AAuthClient.issuer()}).
+     */
     public String issuer() {
+        String domain = HttpTransport.normalizeCustomDomain(customDomain);
+        if (domain != null) {
+            return domain;
+        }
         String base = url == null || url.isBlank() ? io.lumoauth.LumoAuth.DEFAULT_BASE_URL : url;
         while (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }
         return base + "/orgs/" + orgId + "/api/v1";
+    }
+
+    /** Personal Agent Protocol: handlers annotated with {@code @RequirePoppySession}. */
+    public static class Poppy {
+        /**
+         * The address that personal agents call, for example https://shop.example.com. It may carry a
+         * base path. Required as soon as a handler has @RequirePoppySession. The starter builds the
+         * address of each request from it and never from the Host or X-Forwarded-* headers.
+         */
+        private String publicOrigin;
+
+        public String getPublicOrigin() {
+            return publicOrigin;
+        }
+
+        public void setPublicOrigin(String publicOrigin) {
+            this.publicOrigin = publicOrigin;
+        }
+    }
+
+    /**
+     * The base address of the organization's API, where its OAuth endpoints and key set live. On the
+     * platform host it is the issuer. With a custom domain it is {@code https://<domain>/api/v1}.
+     */
+    public String apiBaseUrl() {
+        String domain = HttpTransport.normalizeCustomDomain(customDomain);
+        return domain != null ? domain + HttpTransport.customDomainPath(Routes.ORG_SCOPED_PREFIX) : issuer();
     }
 
     /** An AI agent acting under its own OAuth client-credentials identity (creates a {@code LumoAgent} bean). */
@@ -161,6 +246,11 @@ public class LumoAuthProperties {
         private String privateKeyPem;
         /** The key ID registered with LumoAuth. */
         private String kid = "key-1";
+        /**
+         * The organization's AAuth issuer, https://app.lumoauth.dev/orgs/{org-id}/api/v1. Optional:
+         * with custom-domain the client otherwise reads it from the AAuth issuer metadata document.
+         */
+        private String issuer;
 
         public String getAgentIdentifier() {
             return agentIdentifier;
@@ -176,6 +266,14 @@ public class LumoAuthProperties {
 
         public void setPrivateKeyPem(String privateKeyPem) {
             this.privateKeyPem = privateKeyPem;
+        }
+
+        public String getIssuer() {
+            return issuer;
+        }
+
+        public void setIssuer(String issuer) {
+            this.issuer = issuer;
         }
 
         public String getKid() {

@@ -2,7 +2,7 @@
 
 Spring Boot 4 auto-configuration for the LumoAuth Java SDK: `io.lumoauth:lumo-auth-spring-boot-starter`. It is built against Spring Boot 4.1 and brings in `lumo-auth-java`.
 
-The starter creates the SDK clients as beans. It can also sign users in, accept LumoAuth bearer tokens and check permissions on your methods. The [Spring Boot section](../README.md#spring-boot-starter) of the repository README covers each feature in detail.
+The starter creates the SDK clients as beans. It can also sign users in, accept LumoAuth bearer tokens, check permissions on your methods and verify the requests that personal agents send to your API. The [Spring Boot section](../README.md#spring-boot-starter) of the repository README covers each feature in detail.
 
 ## Install
 
@@ -12,9 +12,11 @@ The artifact is on Maven Central. Add the dependency:
 <dependency>
   <groupId>io.lumoauth</groupId>
   <artifactId>lumo-auth-spring-boot-starter</artifactId>
-  <version>1.6.0</version>
+  <version>[0,)</version>
 </dependency>
 ```
+
+The range resolves the latest release. In Gradle, use `implementation("io.lumoauth:lumo-auth-spring-boot-starter:latest.release")`. For reproducible builds, replace the range with the version that your build resolved; `mvn dependency:list` prints it. [Maven Central](https://central.sonatype.com/artifact/io.lumoauth/lumo-auth-spring-boot-starter/versions) lists every version.
 
 ## Quick start
 
@@ -36,7 +38,9 @@ class InvoiceService {
 }
 ```
 
-The `lumoauth.url`, `org-id` and `api-key` properties also bind from `LUMOAUTH_URL`, `LUMOAUTH_ORG_ID` and `LUMOAUTH_API_KEY`.
+An organization with its own domain sets `lumoauth.custom-domain: auth.acme.com` in place of `url` and `org-id`. Every bean then uses the domain: the clients, the introspector for bearer tokens, the registration for sign-in and the health indicator. No path has an `/orgs/...` segment, and the OAuth and OpenID Connect issuer is the bare domain. The AAuth issuer keeps the platform form: the `AAuthClient` bean reads it from the AAuth issuer metadata document, or takes `lumoauth.aauth.issuer`. See [Use a custom domain](../README.md#use-a-custom-domain).
+
+The `lumoauth.url`, `org-id`, `custom-domain` and `api-key` properties also bind from `LUMOAUTH_URL`, `LUMOAUTH_ORG_ID`, `LUMOAUTH_CUSTOM_DOMAIN` and `LUMOAUTH_API_KEY`. The `client-id` and `client-secret` properties bind from `LUMOAUTH_CLIENT_ID` and `LUMOAUTH_CLIENT_SECRET`.
 
 With a bearer token, `@RequirePermission` checks run under the user's own token. After an OIDC browser login, they run with the API key and name the signed-in user, so the API key needs the `authz:check` scope.
 
@@ -56,6 +60,51 @@ spring.security.oauth2.client.registration.lumoauth.scope=openid,profile,email,a
 
 When no user access token is available, the ABAC check returns `false` and logs why. A `UserAccessTokenResolver` bean replaces the default token lookup.
 
+## Verify requests from personal agents
+
+A personal agent sends a `Poppy-Session` header to your API (Personal Agent Protocol). `@RequirePoppySession` asks LumoAuth to verify that header before the handler runs. It needs Spring MVC (`spring-boot-starter-web`).
+
+```yaml
+lumoauth:
+  org-id: acme-corp
+  client-id: ${LUMOAUTH_CLIENT_ID}           # a confidential application whose allowed scopes include poppy:verify
+  client-secret: ${LUMOAUTH_CLIENT_SECRET}
+  poppy:
+    public-origin: https://shop.example.com  # the address that personal agents call
+```
+
+```java
+@RestController
+class OrdersApi {
+
+    @RequirePoppySession                          // a signed-out request is enough
+    @GetMapping("/api/catalog")
+    List<String> catalog(PoppyVerification who) {
+        return catalogFor(who.session().id());
+    }
+
+    @RequirePoppySession("orders:read")           // the user's account with this scope
+    @GetMapping("/api/orders")
+    List<String> orders(PoppyVerification who) {
+        return ordersOf(who.account().sub());
+    }
+}
+```
+
+- **Verified:** the handler runs. It can take a `PoppyVerification` parameter, and the same object is the request attribute `RequirePoppySessionInterceptor.VERIFICATION_ATTRIBUTE`.
+- **Refused:** the handler does not run. The personal agent gets LumoAuth's response unchanged: status, headers and body.
+- **The call to LumoAuth failed:** the handler does not run. The exception goes to Spring's error handling, and the personal agent gets a 500 without the exception's message.
+
+The annotation takes the scopes as its value, plus `resource` and `allowReplay`. It also works on a controller class.
+
+The starter builds the address of each request from `lumoauth.poppy.public-origin` and the raw request path, with the context path. It never uses the `Host` or `X-Forwarded-*` headers. The application does not start when a handler has the annotation and `lumoauth.poppy.public-origin`, `lumoauth.client-id` or `lumoauth.client-secret` is missing.
+
+With Spring Security, let the routes of personal agents through (`permitAll`), switch CSRF protection off for them and do not accept bearer tokens on them. LumoAuth validates the access token as part of the verification.
+
+To verify in your own code, call `lumo.poppy().verifyRequest(ServletRequests.toPoppyRequest(publicOrigin, request), options)`, and write a refusal with `PoppyRelay.relay(who, response)`.
+
+The guide [Verify requests from personal agents](../README.md#verify-requests-from-personal-agents) covers the result, the rules for Spring Security, the Session lookup and ending a Session. The endpoints are described in [Session verification](https://docs.lumoauth.dev/agents/personal-agent-protocol-verify).
+
 ## What each auto-configuration provides
 
 | Auto-configuration | Provides | Needs on the classpath |
@@ -64,6 +113,7 @@ When no user access token is available, the ABAC check returns `false` and logs 
 | `LumoAuthSecurityAutoConfiguration` | An `OpaqueTokenIntrospector` for LumoAuth bearer tokens, the `@lumo` SpEL bean, a `PermissionEvaluator` and `@RequirePermission` | Spring Security, plus `spring-boot-starter-oauth2-resource-server` for bearer tokens |
 | `LumoAuthLoginAutoConfiguration` | The `ClientRegistration` "lumoauth" and a default `SecurityFilterChain` | `spring-boot-starter-oauth2-client` |
 | `LumoAuthHealthAutoConfiguration` | `/actuator/health/lumoauth` | Spring Boot Actuator |
+| `LumoAuthPoppyAutoConfiguration` | `@RequirePoppySession` and the `PoppyVerification` handler parameter | Spring MVC |
 
 The security dependencies are optional. Add `spring-boot-starter-oauth2-client` for sign-in, and `spring-boot-starter-oauth2-resource-server` for bearer tokens. The matching auto-configuration then turns on. If you define your own bean of a provided type, the starter does not create one.
 

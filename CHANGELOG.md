@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- **New:** custom domains. An organization that serves LumoAuth on its own domain sets
+  `.customDomain("auth.acme.com")` on `LumoAuth.builder()`, `LumoAgent.builder()` or
+  `AAuthClient.builder()`, the environment variable `LUMOAUTH_CUSTOM_DOMAIN`, or
+  `lumoauth.custom-domain` in the Spring Boot starter. Every request then goes to the domain, no
+  path carries the `/orgs/{orgId}` segment, the organization ID is not needed, and the OAuth and
+  OpenID Connect issuer is the bare domain. A custom domain wins over the base URL. Until now a client that pointed at a
+  custom domain got 404 on every organization route. New accessors: `LumoAuth.customDomain()`,
+  `LumoAuth.issuer()`, `LumoAgent.customDomain()`, `AAuthClient.customDomain()` and
+  `TokenSource.customDomain()` (a default method that returns null). In the starter,
+  `LumoAuthProperties.issuer()` follows the rule and `apiBaseUrl()` is new. AAuth is the
+  exception: its issuer keeps the platform form on every host. With a custom domain,
+  `AAuthClient.issuer()` reads it from the AAuth issuer metadata document on the domain and keeps
+  it, unless you set `AAuthClient.Builder.issuer(...)` or `lumoauth.aauth.issuer`. A resource
+  server uses the new `JwksCache.forCustomDomain(...)`, which reads the issuer the same way
+  (`JwksCache.issuer()`) and the keys from the domain. Nothing changes for a client without a
+  custom domain.
+- **Fixed:** `toString()` of the types that hold a credential no longer prints it. The transport
+  configuration, `ApiClientConfig`, `TokenResponse`, `McpToken`, the token and code request
+  records, `ApprovalResult`, `AgentRegistration`, `Keypair`, `AAuthTokenResponse`, `SignOptions`,
+  `IncomingRequest`, `Pkce.Pair` and `AuthorizationCodeFlow.PendingLogin` show each secret as
+  `present` or `absent`, and header maps show only their names. Accessors and equality are
+  unchanged.
+- **New:** `lumo.poppy()` verifies the requests that personal agents send to your API (Personal
+  Agent Protocol). `verifyRequest(PoppyRequest[, PoppyVerifyOptions])` forwards the method, the
+  public address and the protocol's five headers to LumoAuth and returns a `PoppyVerification`.
+  The result is verified (`clientId`, `userId`, `session`, `account`, …), or it is a refusal with
+  the exact `response` to return to the personal agent. `getSessionStatus(personalAgent, sid)` returns a
+  `PoppySessionStatus`, and `endSession(personalAgent, sid)` returns whether the call ended the
+  Session. `PoppyResource.buildVerifyBody(...)` builds the request body without I/O. The SDK
+  returns a verified result only for an answer of the documented shape. Any other 200 answer
+  throws `LumoAuthValidationException`, and every other status throws the usual API exception.
+- **New:** `LumoAuth.Builder.clientId(...)` and `clientSecret(...)`, with the defaults
+  `LUMOAUTH_CLIENT_ID` and `LUMOAUTH_CLIENT_SECRET`. Only the `lumo.poppy()` calls use them. They
+  send the two values in an `Authorization: Basic` header, and never the API key or a bearer token. The
+  application needs `poppy:verify` among its allowed scopes. A builder with a client ID and a client
+  secret now builds without an API key or a token. A deployment that already sets both variables
+  for another purpose therefore gets a client where `build()` used to throw.
+- **New (Spring Boot starter):** `@RequirePoppySession("orders:read")` on a controller method or
+  class (attributes `resource`, `allowReplay`). The handler runs only for a verified request and
+  can take a `PoppyVerification` parameter. A refusal is written to the response unchanged, and a
+  failed call ends as a 500 through Spring's error handling. New properties: `lumoauth.client-id`,
+  `lumoauth.client-secret` and `lumoauth.poppy.public-origin`. The application does not start when
+  a handler has the annotation and one of the three is missing. Also new:
+  `RequirePoppySessionInterceptor`, `PoppyVerificationArgumentResolver`,
+  `ServletRequests.toPoppyRequest(...)` and `PoppyRelay.relay(...)`. The feature needs Spring MVC,
+  which the starter declares as an optional dependency.
+- **Changed:** the route registry has the three `poppy.*` routes (`Routes.POPPY_VERIFY_REQUEST`,
+  `POPPY_GET_SESSION_STATUS`, `POPPY_END_SESSION`).
+
 ## 1.6.0 — 2026-11-18
 
 - **Changed:** capability matching (`io.lumoauth.Capabilities`, `LumoAgent.hasCapability` and

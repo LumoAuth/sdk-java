@@ -50,6 +50,8 @@ public final class AAuthClient {
     private final String kid;
     private final PrivateKey privateKey;
     private final HttpTransport http;
+    private final String configuredIssuer;
+    private volatile String discoveredIssuer;
 
     private AAuthClient(Builder b) {
         if (b.agentIdentifier == null || b.agentIdentifier.isBlank()) {
@@ -63,8 +65,10 @@ public final class AAuthClient {
         this.kid = b.kid == null || b.kid.isBlank() ? AAuthKeys.DEFAULT_KID : b.kid;
         String baseUrl = firstNonBlank(b.baseUrl, System.getenv(LumoAuth.ENV_BASE_URL), LumoAuth.DEFAULT_BASE_URL);
         this.orgId = firstNonBlank(b.orgId, System.getenv(LumoAuth.ENV_ORG_ID), null);
+        this.configuredIssuer = b.issuer == null || b.issuer.isBlank() ? null : b.issuer.strip();
+        String customDomain = firstNonBlank(b.customDomain, System.getenv(LumoAuth.ENV_CUSTOM_DOMAIN), null);
         this.http = new HttpTransport(new HttpTransport.Config(baseUrl, orgId, null, null, b.timeout, b.httpClient,
-            b.skipCertValidation, null, null));
+            b.skipCertValidation, null, null, customDomain));
     }
 
     public static Builder builder() {
@@ -75,17 +79,49 @@ public final class AAuthClient {
         return agentIdentifier;
     }
 
+    /** The address that every request goes to: the custom domain when one is set, else the instance URL. */
     public String baseUrl() {
         return http.baseUrl();
+    }
+
+    /** The organization's custom domain as {@code https://host[:port]}, or empty when none is set. */
+    public Optional<String> customDomain() {
+        return http.customDomain();
     }
 
     public Optional<String> orgId() {
         return Optional.ofNullable(orgId);
     }
 
-    /** The organization's AAuth issuer URL: {@code {baseUrl}/orgs/{orgId}/api/v1}, the {@code iss} of issued tokens. */
+    /**
+     * The organization's AAuth issuer: the {@code iss} of the auth tokens that LumoAuth issues, and
+     * the audience that an agent token addresses. It has the platform form,
+     * {@code https://app.lumoauth.dev/orgs/acme-corp/api/v1}, on every host.
+     *
+     * <ul>
+     *   <li>An issuer that was given to the builder is returned as it is.</li>
+     *   <li>Without a custom domain it is {@code {baseUrl}/orgs/{orgId}/api/v1}, which needs the org ID.</li>
+     *   <li>With a custom domain the client reads it from the organization's AAuth issuer metadata
+     *       document on the domain, on first use, and keeps it. The issuer is never the custom
+     *       domain itself, and it is never built from a base URL.</li>
+     * </ul>
+     *
+     * @throws io.lumoauth.errors.LumoAuthException with a custom domain, when the metadata document
+     *                                             cannot be read or names no issuer
+     */
     public String issuer() {
-        return http.baseUrl() + http.orgPath("");
+        if (configuredIssuer != null) {
+            return configuredIssuer;
+        }
+        if (http.customDomain().isEmpty()) {
+            return http.baseUrl() + http.orgPath("");
+        }
+        String known = discoveredIssuer;
+        if (known == null) {
+            known = AAuthVerifier.discoverIssuer(http);
+            discoveredIssuer = known;
+        }
+        return known;
     }
 
     /** The agent's public key as a JWK, tagged with its kid and use "sig". */
@@ -298,7 +334,7 @@ public final class AAuthClient {
     }
 
     private String routeUrl(String routeName) {
-        if (orgId == null) {
+        if (orgId == null && http.customDomain().isEmpty()) {
             throw new LumoAuthConfigException("an org ID is required for AAuth operations - set orgId or LUMOAUTH_ORG_ID");
         }
         return http.baseUrl() + http.resolve(routeName, null).path();
@@ -392,6 +428,8 @@ public final class AAuthClient {
         private String privateKeyPem;
         private PrivateKey privateKey;
         private String baseUrl;
+        private String customDomain;
+        private String issuer;
         private String orgId;
         private String kid;
         private Duration timeout;
@@ -425,7 +463,28 @@ public final class AAuthClient {
             return this;
         }
 
-        /** The organization slug. Defaults to {@code $LUMOAUTH_ORG_ID}. */
+        /**
+         * The organization's custom domain, such as {@code auth.acme.com}. It wins over
+         * {@link #baseUrl}, no path then carries the organization, and the org ID is not needed. The
+         * requests that this client signs then name the custom domain. The AAuth issuer keeps the
+         * platform form: see {@link AAuthClient#issuer()}. Defaults to {@code $LUMOAUTH_CUSTOM_DOMAIN}.
+         */
+        public Builder customDomain(String value) {
+            this.customDomain = value;
+            return this;
+        }
+
+        /**
+         * The organization's AAuth issuer, when you know it: the platform form
+         * {@code https://app.lumoauth.dev/orgs/acme-corp/api/v1}. With a {@link #customDomain} the
+         * client otherwise reads it from the AAuth issuer metadata document.
+         */
+        public Builder issuer(String value) {
+            this.issuer = value;
+            return this;
+        }
+
+        /** The organization slug. Not needed with a {@link #customDomain}. Defaults to {@code $LUMOAUTH_ORG_ID}. */
         public Builder orgId(String value) {
             this.orgId = value;
             return this;

@@ -1,5 +1,7 @@
 package io.lumoauth.aauth;
 
+import io.lumoauth.model.Models;
+
 import java.util.Optional;
 
 /**
@@ -26,5 +28,14 @@ public record AAuthTokenResponse(String requestType, String authToken, int expir
 
     public Optional<String> refreshTokenOpt() {
         return Optional.ofNullable(refreshToken).filter(s -> !s.isEmpty());
+    }
+
+    /** The record without its secrets: each one shows only as present or absent. */
+    @Override
+    public String toString() {
+        return "AAuthTokenResponse[requestType=" + requestType + ", authToken=" + Models.secret(authToken)
+            + ", expiresIn=" + expiresIn + ", tokenType=" + tokenType + ", refreshToken=" + Models.secret(refreshToken)
+            + ", authorizationRequired=" + authorizationRequired + ", requestToken=" + Models.secret(requestToken)
+            + ", authorizationUri=" + authorizationUri + "]";
     }
 }
