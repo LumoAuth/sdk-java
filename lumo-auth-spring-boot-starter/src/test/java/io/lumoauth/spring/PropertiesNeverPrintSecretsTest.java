@@ -20,6 +20,8 @@ class PropertiesNeverPrintSecretsTest {
         props.setClientSecret(S + "client");
         props.getAgent().setClientSecret(S + "agent");
         props.getLogin().setClientSecret(S + "login");
+        props.getLogin().setPrivateKey(S + "login-key");
+        props.getLogin().setDpopPrivateKey(S + "dpop-key");
         props.getAauth().setPrivateKeyPem(S + "pem");
 
         for (Object group : new Object[] {props, props.getAgent(), props.getLogin(), props.getAauth(), props.getSecurity(), props.getPoppy()}) {

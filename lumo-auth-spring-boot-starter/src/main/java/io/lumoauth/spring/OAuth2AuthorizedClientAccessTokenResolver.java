@@ -40,15 +40,31 @@ public class OAuth2AuthorizedClientAccessTokenResolver implements UserAccessToke
     private final ObjectProvider<ClientRegistrationRepository> registrations;
     private final ObjectProvider<OAuth2AuthorizedClientRepository> repositories;
     private final ObjectProvider<OAuth2AuthorizedClientService> services;
+    private final ObjectProvider<org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient<
+        org.springframework.security.oauth2.client.endpoint.OAuth2RefreshTokenGrantRequest>> refreshClients;
 
     public OAuth2AuthorizedClientAccessTokenResolver(ObjectProvider<OAuth2AuthorizedClientManager> managers,
                                                      ObjectProvider<ClientRegistrationRepository> registrations,
                                                      ObjectProvider<OAuth2AuthorizedClientRepository> repositories,
                                                      ObjectProvider<OAuth2AuthorizedClientService> services) {
+        this(managers, registrations, repositories, services, null);
+    }
+
+    /**
+     * @param refreshClients the refresh token response client of the app (the starter publishes one for
+     *                       private_key_jwt and DPoP); the manager that this resolver builds uses it
+     */
+    public OAuth2AuthorizedClientAccessTokenResolver(ObjectProvider<OAuth2AuthorizedClientManager> managers,
+                                                     ObjectProvider<ClientRegistrationRepository> registrations,
+                                                     ObjectProvider<OAuth2AuthorizedClientRepository> repositories,
+                                                     ObjectProvider<OAuth2AuthorizedClientService> services,
+                                                     ObjectProvider<org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient<
+                                                         org.springframework.security.oauth2.client.endpoint.OAuth2RefreshTokenGrantRequest>> refreshClients) {
         this.managers = managers;
         this.registrations = registrations;
         this.repositories = repositories;
         this.services = services;
+        this.refreshClients = refreshClients;
     }
 
     @Override
@@ -95,7 +111,10 @@ public class OAuth2AuthorizedClientAccessTokenResolver implements UserAccessToke
         if (clientRegistrations == null) {
             return null;
         }
-        OAuth2AuthorizedClientProvider provider = OAuth2AuthorizedClientProviderBuilder.builder().refreshToken().build();
+        var refreshClient = refreshClients == null ? null : refreshClients.getIfAvailable();
+        OAuth2AuthorizedClientProvider provider = refreshClient == null
+            ? OAuth2AuthorizedClientProviderBuilder.builder().refreshToken().build()
+            : OAuth2AuthorizedClientProviderBuilder.builder().refreshToken(refresh -> refresh.accessTokenResponseClient(refreshClient)).build();
         OAuth2AuthorizedClientRepository repository = repositories.getIfAvailable();
         if (repository != null && RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
             && attrs.getResponse() != null) {

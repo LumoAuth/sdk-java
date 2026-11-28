@@ -311,6 +311,100 @@ public class LumoAuthProperties {
          * post-logout redirect URIs in LumoAuth. {baseUrl} is the address of this app.
          */
         private String postLogoutRedirectUri = "{baseUrl}/";
+        /**
+         * Whether sign-in pushes each authorization request to LumoAuth first (RFC 9126), so the browser
+         * carries only the client ID and a request reference. Needed for an application with "Require PAR"
+         * or a FAPI profile. Spring Security 7.1 has no client-side PAR switch of its own.
+         */
+        private boolean usePar;
+        /**
+         * The application's private key (PEM: PKCS#8, PKCS#1 or SEC 1). With it the application
+         * authenticates with private_key_jwt at the PAR, token and refresh requests instead of a client
+         * secret, and it signs request objects with sign-requests. Register its public key on the application.
+         */
+        private String privateKey;
+        /** The kid of the registered public key of private-key. */
+        private String keyId;
+        /** The JWS algorithm of private-key: ES256 for a P-256 key by default; an RSA key may use PS256 (FAPI). */
+        private String keyAlgorithm;
+        /** Whether each authorization request is signed with private-key (a request object, RFC 9101). */
+        private boolean signRequests;
+        /** The response_mode of the authorization request. jwt (JARM) makes LumoAuth sign the response, which the starter verifies. */
+        private String responseMode;
+        /**
+         * Whether the tokens of the sign-in are bound to a DPoP key (RFC 9449): PAR, the code exchange and the
+         * refresh carry a proof, and the session's calls present the token with a proof.
+         */
+        private boolean dpop;
+        /**
+         * The DPoP private key (PEM). Without it each instance of the app generates a key at start; set it
+         * when the sessions are shared between instances, because a bound token works only with its key.
+         */
+        private String dpopPrivateKey;
+
+        public boolean isUsePar() {
+            return usePar;
+        }
+
+        public void setUsePar(boolean usePar) {
+            this.usePar = usePar;
+        }
+
+        public String getPrivateKey() {
+            return privateKey;
+        }
+
+        public void setPrivateKey(String privateKey) {
+            this.privateKey = privateKey;
+        }
+
+        public String getKeyId() {
+            return keyId;
+        }
+
+        public void setKeyId(String keyId) {
+            this.keyId = keyId;
+        }
+
+        public String getKeyAlgorithm() {
+            return keyAlgorithm;
+        }
+
+        public void setKeyAlgorithm(String keyAlgorithm) {
+            this.keyAlgorithm = keyAlgorithm;
+        }
+
+        public boolean isSignRequests() {
+            return signRequests;
+        }
+
+        public void setSignRequests(boolean signRequests) {
+            this.signRequests = signRequests;
+        }
+
+        public String getResponseMode() {
+            return responseMode;
+        }
+
+        public void setResponseMode(String responseMode) {
+            this.responseMode = responseMode;
+        }
+
+        public boolean isDpop() {
+            return dpop;
+        }
+
+        public void setDpop(boolean dpop) {
+            this.dpop = dpop;
+        }
+
+        public String getDpopPrivateKey() {
+            return dpopPrivateKey;
+        }
+
+        public void setDpopPrivateKey(String dpopPrivateKey) {
+            this.dpopPrivateKey = dpopPrivateKey;
+        }
 
         public String getClientId() {
             return clientId;

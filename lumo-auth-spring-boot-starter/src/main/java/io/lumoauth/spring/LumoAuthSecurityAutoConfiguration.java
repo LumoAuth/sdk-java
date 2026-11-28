@@ -45,8 +45,11 @@ public class LumoAuthSecurityAutoConfiguration {
 
     @Bean("lumo")
     @ConditionalOnMissingBean
-    public LumoAuthorization lumoAuthorization(LumoAuth lumo, ObjectProvider<UserAccessTokenResolver> userTokens) {
-        return new LumoAuthorization(lumo, userTokens.getIfAvailable(() -> UserAccessTokenResolver.NONE));
+    public LumoAuthorization lumoAuthorization(LumoAuth lumo, ObjectProvider<UserAccessTokenResolver> userTokens,
+                                               ObjectProvider<LumoAuthLoginKeys> loginKeys) {
+        LumoAuthLoginKeys keys = loginKeys.getIfAvailable();
+        return new LumoAuthorization(lumo, userTokens.getIfAvailable(() -> UserAccessTokenResolver.NONE),
+            keys == null ? null : keys.dpop());
     }
 
     /** Finds the access token of an OIDC browser login, for ABAC checks. */
@@ -59,8 +62,10 @@ public class LumoAuthSecurityAutoConfiguration {
             ObjectProvider<OAuth2AuthorizedClientManager> managers,
             ObjectProvider<ClientRegistrationRepository> registrations,
             ObjectProvider<OAuth2AuthorizedClientRepository> repositories,
-            ObjectProvider<OAuth2AuthorizedClientService> services) {
-            return new OAuth2AuthorizedClientAccessTokenResolver(managers, registrations, repositories, services);
+            ObjectProvider<OAuth2AuthorizedClientService> services,
+            ObjectProvider<org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient<
+                org.springframework.security.oauth2.client.endpoint.OAuth2RefreshTokenGrantRequest>> refreshClients) {
+            return new OAuth2AuthorizedClientAccessTokenResolver(managers, registrations, repositories, services, refreshClients);
         }
     }
 

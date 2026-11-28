@@ -135,5 +135,12 @@
             <artifactId>spring-boot-starter-webmvc-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- The official MCP Java client, for the end-to-end test of io.lumoauth.mcp.LumoAuthMcpTransport. -->
+        <dependency>
+            <groupId>io.modelcontextprotocol.sdk</groupId>
+            <artifactId>mcp</artifactId>
+            <version>${mcp-sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

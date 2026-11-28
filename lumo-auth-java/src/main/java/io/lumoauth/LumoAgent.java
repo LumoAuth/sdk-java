@@ -4,7 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.errors.LumoAuthBudgetExceededException;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthPermissionDeniedException;
+import io.lumoauth.jose.ClientAssertionSigner;
+import io.lumoauth.jose.DpopProofSigner;
 import io.lumoauth.model.AgentAskResult;
+import io.lumoauth.model.AgentConnection;
+import io.lumoauth.model.ClientAuthentication;
+import io.lumoauth.model.ConnectionToken;
 import io.lumoauth.model.AgentBudget;
 import io.lumoauth.model.AgentIdentity;
 import io.lumoauth.model.AgentMcpToolDecision;
@@ -45,6 +50,11 @@ import java.util.concurrent.locks.ReentrantLock;
  *         .impact(ApprovalImpact.HIGH).build());
  * }</pre>
  *
+ * An agent registered with the <b>Private key JWT</b> identity type has no secret: give it its key
+ * ({@link Builder#privateKey(ClientAssertionSigner)}, or {@code AGENT_PRIVATE_KEY} and {@code AGENT_KEY_ID}),
+ * and every token request carries a new signed client assertion. With a DPoP signer
+ * ({@link Builder#dpop}) every token is bound to that key and every call carries a proof.
+ *
  * For the AAuth protocol (cryptographic agent identity and RFC 9421 message
  * signing) use {@link io.lumoauth.aauth.AAuthClient} instead.
  *
@@ -55,6 +65,10 @@ public final class LumoAgent implements ConfidentialClient {
 
     public static final String ENV_CLIENT_ID = "AGENT_CLIENT_ID";
     public static final String ENV_CLIENT_SECRET = "AGENT_CLIENT_SECRET";
+    /** The PEM private key of a {@code private_key_jwt} agent. */
+    public static final String ENV_PRIVATE_KEY = "AGENT_PRIVATE_KEY";
+    /** The {@code kid} of the registered public key of a {@code private_key_jwt} agent. */
+    public static final String ENV_KEY_ID = "AGENT_KEY_ID";
 
     /** Subtracted from expires_in so the agent refreshes before the token actually expires. */
     static final Duration REFRESH_BUFFER = Duration.ofSeconds(60);
@@ -66,12 +80,15 @@ public final class LumoAgent implements ConfidentialClient {
     private final String clientSecret;
     private final String redirectUri;
     private final List<String> scopes;
+    private final ClientAssertionSigner assertionSigner;
+    private final DpopProofSigner dpop;
     private final LumoAuth client;
 
     private final ReentrantLock refreshLock = new ReentrantLock();
     private volatile String accessToken;
     private volatile Instant refreshAt = Instant.EPOCH;
     private volatile List<String> tokenScopes = List.of();
+    private volatile String tokenType;
     private volatile AgentIdentity identity;
     private volatile UserInfo info;
 
@@ -83,13 +100,27 @@ public final class LumoAgent implements ConfidentialClient {
         String domain = firstNonBlank(b.customDomain, System.getenv(LumoAuth.ENV_CUSTOM_DOMAIN), null);
         this.orgId = firstNonBlank(b.orgId, System.getenv(LumoAuth.ENV_ORG_ID), null);
         this.clientId = firstNonBlank(b.clientId, System.getenv(ENV_CLIENT_ID), null);
-        this.clientSecret = firstNonBlank(b.clientSecret, System.getenv(ENV_CLIENT_SECRET), null);
+        if (b.assertionSigner != null) {
+            this.assertionSigner = b.assertionSigner;
+        } else {
+            String pem = firstNonBlank(b.privateKeyPem, b.clientSecret == null ? System.getenv(ENV_PRIVATE_KEY) : null, null);
+            this.assertionSigner = pem == null ? null
+                : ClientAssertionSigner.fromPem(pem, firstNonBlank(b.keyId, System.getenv(ENV_KEY_ID), null));
+        }
+        // A private key JWT agent has no secret: an AGENT_CLIENT_SECRET left in the environment must
+        // not become a second method.
+        this.clientSecret = assertionSigner != null ? b.clientSecret
+            : firstNonBlank(b.clientSecret, System.getenv(ENV_CLIENT_SECRET), null);
         this.redirectUri = b.redirectUri;
         this.scopes = b.scopes == null ? List.of() : List.copyOf(b.scopes);
-        if (clientId == null || clientSecret == null) {
+        this.dpop = b.dpop;
+        if (clientId == null || clientSecret == null && assertionSigner == null) {
             throw new LumoAuthConfigException(
-                "agent credentials are required: set AGENT_CLIENT_ID and AGENT_CLIENT_SECRET, "
-                    + "or pass clientId and clientSecret to the builder");
+                "agent credentials are required: set AGENT_CLIENT_ID and AGENT_CLIENT_SECRET (or AGENT_PRIVATE_KEY "
+                    + "for a private key JWT agent), or pass clientId with clientSecret or privateKey to the builder");
+        }
+        if (clientSecret != null && assertionSigner != null) {
+            throw new LumoAuthConfigException("pass clientSecret or privateKey, not both: an agent authenticates with one method");
         }
         LumoAuth.Builder clientBuilder = LumoAuth.builder()
             .baseUrl(url)
@@ -99,7 +130,8 @@ public final class LumoAgent implements ConfidentialClient {
             .tokenProvider(this::accessToken)
             .timeout(b.timeout)
             .httpClient(b.httpClient)
-            .skipCertValidation(b.skipCertValidation);
+            .skipCertValidation(b.skipCertValidation)
+            .dpop(b.dpop);
         if (b.userAgent != null) {
             clientBuilder.userAgent(b.userAgent);
         }
@@ -171,9 +203,40 @@ public final class LumoAgent implements ConfidentialClient {
         return clientId;
     }
 
+    /** The agent's client secret, or null for a {@code private_key_jwt} agent. */
     @Override
     public String clientSecret() {
         return clientSecret;
+    }
+
+    /** The organization's issuer: the audience of the agent's client assertions. */
+    public String issuer() {
+        return client.issuer();
+    }
+
+    /**
+     * How this agent authenticates at LumoAuth's OAuth endpoints: its secret, or a new client assertion
+     * per request. Use it where an agent authenticates as a client, for example to introspect a token:
+     * {@code agent.client().auth().introspect(token, agent.clientAuthentication())}.
+     */
+    public ClientAuthentication clientAuthentication() {
+        return assertionSigner != null
+            ? ClientAuthentication.privateKeyJwt(clientId, assertionSigner)
+            : ClientAuthentication.secretPost(clientId, clientSecret);
+    }
+
+    /** A new {@code private_key_jwt} client assertion for the organization's issuer (single use). */
+    public String createClientAssertion() {
+        if (assertionSigner == null) {
+            throw new LumoAuthConfigException("this agent authenticates with a client secret, not a private key");
+        }
+        return assertionSigner.create(clientId, issuer());
+    }
+
+    /** The DPoP signer of this agent, or null. */
+    @Override
+    public DpopProofSigner dpop() {
+        return dpop;
     }
 
     public String redirectUri() {
@@ -190,13 +253,14 @@ public final class LumoAgent implements ConfidentialClient {
     public String authenticate(String... requestedScopes) {
         List<String> requested = requestedScopes == null || requestedScopes.length == 0
             ? scopes : Arrays.asList(requestedScopes);
-        TokenResponse token = client.auth().clientCredentials(clientId, clientSecret, requested);
+        TokenResponse token = client.auth().clientCredentials(clientAuthentication(), requested);
         Duration expiresIn = token.expiresIn() > 0 ? Duration.ofSeconds(token.expiresIn()) : Duration.ofHours(1);
         refreshLock.lock();
         try {
             this.accessToken = token.accessToken();
             this.refreshAt = Instant.now().plus(expiresIn).minus(REFRESH_BUFFER);
             this.tokenScopes = token.scopes();
+            this.tokenType = token.tokenType() == null || token.tokenType().isBlank() ? "Bearer" : token.tokenType();
             return token.accessToken();
         } finally {
             refreshLock.unlock();
@@ -236,6 +300,14 @@ public final class LumoAgent implements ConfidentialClient {
         return tokenScopes;
     }
 
+    /**
+     * The {@code token_type} of the last authentication: {@code DPoP} when the token is bound to the
+     * agent's DPoP key, else {@code Bearer}; null before the first one.
+     */
+    public String tokenType() {
+        return tokenType;
+    }
+
     // ── Ask API and self-inspection ───────────────────────────────────
 
     /** Asks whether the agent may perform an action: the preflight check before an LLM tool call. */
@@ -245,6 +317,11 @@ public final class LumoAgent implements ConfidentialClient {
 
     public AgentAskResult ask(String action) {
         return ask(action, null);
+    }
+
+    /** {@link #ask(String, Map)} with the W3C {@code traceparent} of the current span, for the audit trail. */
+    public AgentAskResult ask(String action, Map<String, Object> context, String traceparent) {
+        return client.agents().ask(action, context, traceparent);
     }
 
     /** {@link #ask} reduced to a boolean. */
@@ -368,8 +445,8 @@ public final class LumoAgent implements ConfidentialClient {
      * Exchanges the agent's token for one bound to a secured MCP server. The server ID is the MCP server's
      * registered Resource URI (its https URL and RFC 8707 resource identifier), e.g.
      * {@code https://mcp.example.com/mcp}. The token names exactly one MCP server and works only at that
-     * server: LumoAuth's own API rejects it. This method does not send a DPoP proof, so a server that
-     * requires DPoP needs a DPoP-bound exchange instead.
+     * server: LumoAuth's own API rejects it. With a DPoP signer ({@link Builder#dpop}) the token is bound
+     * to the key; {@link io.lumoauth.mcp.McpAuthorization} presents it with proofs.
      */
     public String mcpToken(String serverId) {
         return client.mcp().token(serverId);
@@ -383,6 +460,23 @@ public final class LumoAgent implements ConfidentialClient {
      */
     public AgentMcpToolDecision authorizeMcpTool(String serverId, String tool) {
         return client.agents().authorizeMcpTool(serverId, tool);
+    }
+
+    // ── Token Vault ───────────────────────────────────────────────────
+
+    /** The Token Vault connections that this agent may use. See {@link AgentsResource#listConnections}. */
+    public List<AgentConnection> listConnections() {
+        return client.agents().listConnections();
+    }
+
+    /** A live token of an outside API for a machine connection. Never log it. */
+    public ConnectionToken getConnectionToken(String connectionId) {
+        return client.agents().getConnectionToken(connectionId);
+    }
+
+    /** A live token of the account that {@code userId} linked, for a user-delegated connection. */
+    public ConnectionToken getConnectionToken(String connectionId, String userId) {
+        return client.agents().getConnectionToken(connectionId, userId);
     }
 
     // ── Generic requests ──────────────────────────────────────────────
@@ -418,6 +512,10 @@ public final class LumoAgent implements ConfidentialClient {
         private String orgId;
         private String clientId;
         private String clientSecret;
+        private ClientAssertionSigner assertionSigner;
+        private String privateKeyPem;
+        private String keyId;
+        private DpopProofSigner dpop;
         private List<String> scopes;
         private String redirectUri;
         private Duration timeout;
@@ -459,6 +557,37 @@ public final class LumoAgent implements ConfidentialClient {
         /** The agent's OAuth secret. Defaults to {@code $AGENT_CLIENT_SECRET}. */
         public Builder clientSecret(String value) {
             this.clientSecret = value;
+            return this;
+        }
+
+        /**
+         * The key of a {@code private_key_jwt} agent: each token request then carries a new client
+         * assertion instead of a secret. Register {@code signer.jwks()} on the agent.
+         */
+        public Builder privateKey(ClientAssertionSigner signer) {
+            this.assertionSigner = signer;
+            return this;
+        }
+
+        /** {@link #privateKey(ClientAssertionSigner)} from a PEM private key. Defaults to {@code $AGENT_PRIVATE_KEY}. */
+        public Builder privateKeyPem(String pem) {
+            this.privateKeyPem = pem;
+            return this;
+        }
+
+        /** The {@code kid} of the registered public key, for {@link #privateKeyPem}. Defaults to {@code $AGENT_KEY_ID}. */
+        public Builder keyId(String value) {
+            this.keyId = value;
+            return this;
+        }
+
+        /**
+         * Binds the agent's tokens to a DPoP key: the client-credentials grant carries a proof, and every
+         * call presents the token as {@code DPoP} with a proof. Needed for an agent that LumoAuth issues
+         * DPoP-bound tokens only.
+         */
+        public Builder dpop(DpopProofSigner signer) {
+            this.dpop = signer;
             return this;
         }
 

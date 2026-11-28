@@ -121,6 +121,26 @@ class SecretsNeverPrintTest {
     }
 
     @Test
+    void theNewFlowsPrintNoSecret() {
+        assertNoSecret(new io.lumoauth.model.DeviceAuthorization(S + "device", "WDJB-MJHT", "https://x", null, 600, 5, null));
+        assertNoSecret(new io.lumoauth.model.BackchannelAuthorization(S + "arid", 120, 5));
+        io.lumoauth.model.ClientAuthentication app = io.lumoauth.model.ClientAuthentication.secretBasic("app", S + "secret");
+        assertNoSecret(io.lumoauth.model.BackchannelAuthorizationRequest.loginHint(app, S + "maya@acme.com"));
+        assertNoSecret(io.lumoauth.model.TokenPollOptions.of(app));
+        assertNoSecret(new io.lumoauth.model.ClientRegistration("lumo_1", S + "secret", 0, 1, S + "rat", "https://x", "n",
+            null, null, null, "client_secret_basic", null, Map.of("client_secret", S + "secret")));
+        assertNoSecret(new io.lumoauth.model.ConnectionToken(S + "vault", "Bearer", null, null));
+        assertNoSecret(new io.lumoauth.model.WorkloadToken(S + "workload", "DPoP", 900, null, null));
+        assertNoSecret(new io.lumoauth.model.AuthorizationResponse(S + "code", S + "state", "iss", null, null, Map.of()));
+        assertNoSecret(new io.lumoauth.verify.IncomingDpop("GET", "https://x", S + "proof", "DPoP", null));
+        io.lumoauth.model.ClientAuthentication attested = io.lumoauth.model.ClientAuthentication.attestation("app",
+            () -> S + "attestation", io.lumoauth.jose.SigningKey.generate("ES256"));
+        assertNoSecret(attested);
+        assertNoSecret(new HttpTransport.Config("https://x", "o", null, null, null, null, false, null, null, null,
+            io.lumoauth.jose.DpopProofSigner.generate()));
+    }
+
+    @Test
     void recordsWithSecretsStillCompareByValue() {
         // Only toString changed: the components and equality are the generated ones.
         TokenResponse a = new TokenResponse("A", "R", null, "Bearer", 60, "s", null);

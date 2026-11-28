@@ -51,11 +51,21 @@ if (lumo.permissions().check("invoice.approve")) {
   - [Check attribute-based policies (ABAC)](#check-attribute-based-policies-abac)
   - [Sign users in without Spring](#sign-in-without-spring)
   - [Work with tokens directly](#work-with-tokens-directly)
+  - [Sign in on a device without a browser](#sign-in-on-a-device-without-a-browser)
+  - [Ask a person on another device (CIBA)](#ask-a-person-on-another-device-ciba)
+  - [Push and sign authorization requests (PAR, JAR, JARM)](#push-and-sign-authorization-requests-par-jar-jarm)
+  - [Authenticate an application with a key](#authenticate-an-application-with-a-key)
+  - [Bind tokens to a key (DPoP)](#bind-tokens-to-a-key-dpop)
+  - [Introspect a token](#introspect-a-token)
+  - [Register clients dynamically](#register-clients-dynamically)
+  - [Verify access tokens on your API](#verify-access-tokens-on-your-api)
   - [Spring Boot starter](#spring-boot-starter)
   - [Build an AI agent](#build-an-ai-agent)
   - [Ask a human for approval](#ask-a-human-for-approval)
   - [Use Just-in-Time permissions](#use-just-in-time-permissions)
   - [Act on behalf of a user](#act-on-behalf-of-a-user)
+  - [Use the Token Vault](#use-the-token-vault)
+  - [Attest a workload](#attest-a-workload)
   - [Get a token for an MCP server](#get-a-token-for-an-mcp-server)
   - [Verify requests from personal agents](#verify-requests-from-personal-agents)
   - [Give an agent a cryptographic identity (AAuth)](#aauth-cryptographic-agent-identity)
@@ -83,7 +93,7 @@ The project has two modules. Both are on Maven Central in the group `io.lumoauth
 
 | Module | Coordinates | Use it when |
 |---|---|---|
-| [`lumo-auth-java`](lumo-auth-java) | `io.lumoauth:lumo-auth-java` | You write any Java 17+ code: a service, a CLI, an agent, a Quarkus or Micronaut app, or a plain `main()`. It depends only on the JDK and Jackson. |
+| [`lumo-auth-java`](lumo-auth-java) | `io.lumoauth:lumo-auth-java` | You write any Java 17+ code: a service, a CLI, an agent, a Quarkus or Micronaut app, or a plain `main()`. It depends only on the JDK and Jackson. The MCP Java SDK is an optional dependency, for `LumoAuthMcpTransport` only. |
 | [`lumo-auth-spring-boot-starter`](lumo-auth-spring-boot-starter) | `io.lumoauth:lumo-auth-spring-boot-starter` | You build a Spring Boot 4 app. It brings in `lumo-auth-java`. |
 
 Add the dependency.
@@ -505,6 +515,19 @@ flow.revoke(user);
 
 `complete` checks the `state` value and exchanges the code. `sanitizeReturnTo` accepts only a local path, so a crafted link cannot redirect the user to another site. Request `authz:read` as well when the app lists the signed-in user's permissions or reads roles from `agents().me()`.
 
+The builder has options for applications with high security needs. They are off by default.
+
+```java
+AuthorizationCodeFlow flow = AuthorizationCodeFlow.builder(lumo, clientId, "https://app.example.com/callback")
+    .clientAuthentication(ClientAuthentication.privateKeyJwt(clientId, signer))   // a key instead of a secret
+    .usePar(true)                       // push each request first (RFC 9126)
+    .requestObjectKey(requestKey)       // sign the request (JAR, RFC 9101)
+    .responseMode("jwt")                // ask for a signed response (JARM)
+    .build();
+```
+
+With `usePar`, the browser carries only the client ID and a reference to the stored request. An application with **Require PAR** or a FAPI profile needs it. With `responseMode("jwt")`, `complete` verifies the `response` parameter of the callback and refuses a callback without it. See [Push and sign authorization requests](#push-and-sign-authorization-requests-par-jar-jarm). With a DPoP signer on `lumo`, PAR and the code exchange carry a proof. `refresh` keeps the earlier refresh token and ID token when the answer leaves them out, so sign-out still has `id_token_hint`.
+
 ### Work with tokens directly
 
 The `auth()` namespace calls the token endpoint and the UserInfo endpoint.
@@ -526,6 +549,162 @@ TokenResponse tokens = lumo.auth().exchangeCode(
 ```
 
 For token exchange (RFC 8693), see [Act on behalf of a user](#act-on-behalf-of-a-user).
+
+### Sign in on a device without a browser
+
+The device flow (RFC 8628) signs a person in on a device that has no browser or keyboard, such as a command-line tool, a TV, or an agent on a server. The device shows a short code. The person opens a page on their phone or laptop, types the code and approves.
+
+```java
+ClientAuthentication client = ClientAuthentication.none(clientId);      // a public application
+DeviceAuthorization device = lumo.auth().deviceAuthorization(
+    DeviceAuthorizationRequest.of(client).scopes("openid", "profile", "offline_access"));
+
+System.out.println("Open " + device.verificationUri() + " and enter " + device.userCode());
+// or show a QR code of device.verificationUriComplete()
+
+TokenResponse tokens = lumo.auth().pollDeviceToken(device.deviceCode(), device.pollOptions(client));
+```
+
+The application needs the device code grant. A public application sends its client ID only. A confidential one authenticates as at the token endpoint, for example with `ClientAuthentication.secretBasic(clientId, secret)`.
+
+`pollDeviceToken` waits the interval that LumoAuth names (5 seconds by default) before each request. It keeps polling while the answer is `authorization_pending` and waits 5 seconds longer after `slow_down`. It returns the tokens when the person approves. It throws `LumoAuthApprovalDeniedException` when the person refuses, and `LumoAuthApprovalTimeoutException` when the code expires. Interrupting the thread stops it. `TokenPollOptions` sets the interval, the deadline, and a clock and a sleeper for tests.
+
+### Ask a person on another device (CIBA)
+
+With OpenID CIBA, an application asks LumoAuth to authenticate a person who is not at the application, for example a caller on the phone or a customer at a desk. LumoAuth asks the person by push in the LumoAuth app, or by an e-mail with a link to their sign-in requests. The application polls for the result.
+
+```java
+ClientAuthentication app = ClientAuthentication.secretBasic(clientId, clientSecret);
+BackchannelAuthorization ciba = lumo.auth().backchannelAuthorize(
+    BackchannelAuthorizationRequest.loginHint(app, "maya@acme.com")
+        .scopes("openid", "profile")
+        .bindingMessage("Refund INV-1001: 42.00 EUR"));
+
+TokenResponse tokens = lumo.auth().pollBackchannelToken(ciba.authReqId(), ciba.pollOptions(app));
+```
+
+The application must be confidential and have CIBA turned on. Name the person with exactly one hint: `loginHint` (an e-mail address or a user ID), `idTokenHint` or `loginHintToken`. The person sees the binding message, so keep it short and specific. The answer has the same shape whether or not the hint names a person, so it never tells who has an account. Polling follows the rules of the device flow, with the same exceptions.
+
+### Push and sign authorization requests (PAR, JAR, JARM)
+
+These three standards protect the authorization request and its response. FAPI 2.0 needs them.
+
+- **PAR** (RFC 9126): the application sends the parameters to LumoAuth first. The browser then carries only the client ID and a reference.
+- **JAR** (RFC 9101): the application signs the parameters as a JWT, the request object.
+- **JARM**: LumoAuth signs its answer. The callback carries one `response` parameter, a JWT with the code and the state.
+
+```java
+ClientAuthentication app = ClientAuthentication.privateKeyJwt(clientId, signer);
+AuthorizationUrlRequest params = AuthorizationUrlRequest.builder(clientId, redirectUri)
+    .state(state).codeChallenge(pkce.challenge())
+    .extra("response_mode", "jwt")
+    .build();
+
+// PAR with plain parameters, or with a signed request object
+PushedAuthorizationResponse pushed = lumo.auth().pushAuthorizationRequest(params, app);
+PushedAuthorizationResponse signed = lumo.auth().pushAuthorizationRequest(
+    lumo.auth().createRequestObject(params, requestKey), app);
+response.sendRedirect(lumo.auth().authorizationUrl(clientId, pushed.requestUri()));
+
+// The callback: verify the signed response before you use the code
+AuthorizationResponse answer = lumo.auth().verifyAuthorizationResponse(request.getParameter("response"), clientId, state);
+if (answer.isError()) { /* answer.error(), answer.errorDescription() */ }
+TokenResponse tokens = lumo.auth().exchangeCode(
+    CodeExchangeRequest.of(answer.code(), redirectUri, clientId).codeVerifier(pkce.verifier()), app);
+```
+
+`createRequestObject` signs the authorization parameters with `iss` (the client ID), `aud` (the organization's issuer), `iat`, `nbf`, `exp` (5 minutes by default, at most 10) and a `jti`. The header has `typ: oauth-authz-req+jwt` and the key's `kid`. LumoAuth accepts RS256 to RS512, PS256 to PS512 and ES256 to ES512 here. Register the key's public JWK on the application.
+
+`verifyAuthorizationResponse` checks the signature against the organization's keys (read through its discovery document and cached), and then `iss`, `aud` (your client ID), `exp` and the state. It refuses `alg: none` and HMAC. A failed check throws `TokenVerificationException` with the code `invalid_authorization_response`.
+
+[`AuthorizationCodeFlow`](#sign-in-without-spring) does all of this with `usePar`, `requestObjectKey` and `responseMode`. The Spring Boot starter has `lumoauth.login.use-par` (see [Sign users in with LumoAuth](#sign-users-in-with-lumoauth)).
+
+### Authenticate an application with a key
+
+An application or an agent can authenticate with a private key instead of a secret. LumoAuth stores only the public key.
+
+```java
+ClientAssertionSigner signer = ClientAssertionSigner.generate("ES256", "app-2026-11");
+signer.jwks();             // register this public key set on the application
+signer.privateKeyPem();    // keep this in your secret store
+
+ClientAssertionSigner loaded = ClientAssertionSigner.fromPem(System.getenv("APP_PRIVATE_KEY"), "app-2026-11");
+TokenResponse token = lumo.auth().clientCredentials(ClientAuthentication.privateKeyJwt(clientId, loaded), List.of());
+```
+
+For each request the SDK signs a new client assertion (RFC 7523): header `typ: client-authentication+jwt` and the key's `kid`; `iss` and `sub` are the client ID, `aud` is the organization's issuer identifier, `exp` is 60 seconds later (at most 10 minutes), and `jti` is random. LumoAuth accepts each assertion once. When a request is sent again after a DPoP nonce challenge, it carries a new assertion.
+
+`SigningKey` loads and generates the keys: EC P-256, P-384 and P-521 (ES256, ES384, ES512), Ed25519 (EdDSA) and RSA of at least 2048 bits (RS256 to RS512, PS256 to PS512). A PEM can be PKCS#8 (`PRIVATE KEY`), PKCS#1 (`RSA PRIVATE KEY`) or SEC 1 (`EC PRIVATE KEY`). An application's key may not use EdDSA; an agent's key may.
+
+`ClientAuthentication` names every method:
+
+| Method | Sends |
+|---|---|
+| `none(clientId)` | `client_id` only (a public application) |
+| `secretBasic(clientId, secret)` | `Authorization: Basic` |
+| `secretPost(clientId, secret)` | `client_id` and `client_secret` in the form |
+| `privateKeyJwt(clientId, signer)` | a client assertion that the SDK signs |
+| `privateKeyJwt(clientId, () -> assertion)` | a client assertion that you sign |
+| `attestation(clientId, () -> attestationJwt, instanceKey)` | the `OAuth-Client-Attestation` and `OAuth-Client-Attestation-PoP` headers, and `client_id` |
+
+With attestation-based client authentication (`attest_jwt_client_auth`), an attester (for example your app's backend after a device check) issues a client attestation JWT for one instance of the app. It names the instance's public key in `cnf.jwk`. The SDK sends it as given and signs a proof of possession with the instance key for each request: `typ: oauth-client-attestation-pop+jwt`, `iss` (the client ID), `aud` (the issuer), `jti`, `iat`, `exp` (60 seconds later) and `challenge` when you set one with `withChallenge`. `lumo.auth().clientAttestationHeaders(attestation, instanceKey, challenge)` builds the two headers for a request that you send yourself.
+
+### Bind tokens to a key (DPoP)
+
+DPoP (RFC 9449) binds a token to a key. A token that leaks is of no use without the key.
+
+```java
+DpopProofSigner dpop = DpopProofSigner.generate();      // ES256; also "EdDSA", "RS256", ...
+LumoAuth lumo = LumoAuth.builder().orgId("acme-corp").apiKey(null).accessToken(token).dpop(dpop).build();
+```
+
+With a signer, token, PAR and attestation requests carry a proof, so LumoAuth binds what it issues to the key (`token_type: DPoP`, `cnf.jkt` = `dpop.thumbprint()`). Every request with a bearer token presents it as `Authorization: DPoP <token>` with a proof that carries `ath`. When LumoAuth answers `use_dpop_nonce`, the SDK stores the `DPoP-Nonce` and sends the request once more. The signer remembers the latest nonce per origin. For an agent, see [Build an AI agent](#build-an-ai-agent).
+
+### Introspect a token
+
+Introspection (RFC 7662) asks LumoAuth whether a token is still live and about whom. Use it for opaque tokens, and for actions with consequences, because a revoked token can still look valid when you verify it locally.
+
+```java
+IntrospectionResult result = lumo.auth().introspect(token, ClientAuthentication.secretBasic(clientId, clientSecret));
+if (result.active()) {
+    result.sub(); result.scopes(); result.clientId(); result.audiences(); result.act();
+}
+```
+
+An inactive, expired, revoked or unknown token is `active() == false`. That is a result, not an exception. Only the application that the token was issued to, or a resource in its `aud`, learns that the token is active. Introspection needs a confidential application, or an agent with its own credential (`agent.clientAuthentication()`).
+
+### Register clients dynamically
+
+Dynamic client registration (RFC 7591) creates an application from metadata. MCP clients and agents use it to register themselves.
+
+```java
+ClientRegistration client = lumo.auth().registerClient(Map.of(
+    "client_name", "Invoice bot",
+    "redirect_uris", List.of("https://bot.example.com/callback"),
+    "grant_types", List.of("authorization_code", "refresh_token"),
+    "token_endpoint_auth_method", "client_secret_basic"), initialAccessToken);
+
+client.clientId(); client.clientSecret(); client.registrationAccessToken();   // the secrets are shown once
+ClientRegistration stored = lumo.auth().getClientConfiguration(client.clientId(), client.registrationAccessToken());
+```
+
+Without an initial access token, the request carries the client's API key when it has one: a key with the scope `admin:clients:register` may always register. Otherwise the organization must allow open registration. A bearer token of the client is never sent, so an agent's token cannot pass for an initial access token. `getClientConfiguration` reads the stored metadata with the registration access token (RFC 7592). It never returns the client secret.
+
+### Verify access tokens on your API
+
+An API or an MCP server verifies the access tokens that it receives locally. UserInfo does not check that a token was issued for your API, so do not use it for that.
+
+```java
+AccessTokenVerifier verifier = AccessTokenVerifier.builder("https://api.example.com")   // this API, the token's aud
+    .issuer("https://app.lumoauth.dev/orgs/acme-corp/api/v1")                           // or .customDomain("auth.acme.com")
+    .build();
+
+AccessTokenClaims claims = verifier.verifyRequest(request.getMethod(), publicUrl,
+    request.getHeader("Authorization"), request.getHeader("DPoP"));
+claims.subject(); claims.scopes(); claims.agent(); claims.act(); claims.callerAgent();
+```
+
+The verifier checks the `at+jwt` type, an asymmetric `alg` and its `kid`, the signature against the organization's keys (from discovery, cached for an hour; an unknown `kid` causes one refetch at most every 30 seconds), the issuer, `exp` and `nbf` with 60 seconds of skew, that `aud` contains your API, and that `token_use` is not `test`. A token with `cnf.jkt` must come with the `DPoP` scheme and a proof of that key for this method and URL; each proof is accepted once. `requireDpop(true)` refuses tokens that are not bound. A refusal throws `TokenVerificationException` with the code `invalid_token` or `invalid_dpop_proof` (401), or `jwks_fetch_failed` (503) when the keys cannot be read. Pass the public URL of the request, the one that the client used, also behind a proxy. Keep one verifier per API: it holds the key cache and the proof cache. Several replicas need a shared `DpopReplayCache`.
 
 ### Spring Boot starter
 
@@ -553,6 +732,8 @@ lumoauth:
     success-url: /dashboard                # default /
     permit-all: [/, /error, /favicon.ico, /public/**]
     post-logout-redirect-uri: "{baseUrl}/" # where LumoAuth sends the browser after sign-out (default)
+    use-par: false                         # true: push each authorization request first (RFC 9126)
+    # FAPI 2: private-key, key-id, key-algorithm, sign-requests, response-mode, dpop (see "A FAPI 2 sign-in")
 
   agent:                                   # creates a LumoAgent bean
     client-id: ${AGENT_CLIENT_ID}
@@ -648,12 +829,50 @@ The starter's sign-out handler is a default. A logout success handler that you s
 
 To use your own rules, set `lumoauth.login.default-filter-chain=false` or define your own `SecurityFilterChain`. In your own chain, add `OidcClientInitiatedLogoutSuccessHandler` to `logout()` to end the LumoAuth session too.
 
+For an application with **Require PAR** or a FAPI profile, set `lumoauth.login.use-par=true`. Spring Security 7.1 has no PAR switch for its OAuth client, so the starter adds `LumoAuthPushedAuthorizationRequestResolver`. Spring Security still builds the request (state, nonce, PKCE) and keeps it for the callback. The resolver pushes its parameters to LumoAuth with the registration's client authentication (`client_secret_basic`, `client_secret_post` or none) and sends the browser with only `client_id` and `request_uri`. The default chain uses it; in your own chain, set the bean as the resolver:
+
+```java
+http.oauth2Login(oauth2 -> oauth2.authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(parResolver)));
+```
+
 ```java
 @GetMapping("/dashboard")
 String dashboard(@AuthenticationPrincipal OidcUser user) {
     return "Hello " + user.getFullName();
 }
 ```
+
+#### A FAPI 2 sign-in
+
+For an application with the FAPI 2 Advanced profile, the starter runs the whole sign-in with these properties:
+
+```yaml
+lumoauth:
+  login:
+    client-id: lumo_abc123
+    private-key: ${APP_PRIVATE_KEY}      # PEM; register its public key on the application
+    key-id: app-2026-11
+    key-algorithm: PS256                 # an RSA key; ES256 for a P-256 key
+    use-par: true                        # push each request (RFC 9126)
+    sign-requests: true                  # as a signed request object (JAR)
+    response-mode: jwt                   # a signed response (JARM)
+    dpop: true                           # bind the tokens to a key (RFC 9449)
+    # dpop-private-key: ${APP_DPOP_KEY}  # set it when several instances share the sessions
+```
+
+- `private-key` makes the registration `private_key_jwt`. The PAR request, the code exchange and the refresh carry a new client assertion for the organization's issuer. For the code exchange and the refresh, the starter publishes Spring Security's own token response clients as beans (`RestClientAuthorizationCodeTokenResponseClient`, `RestClientRefreshTokenTokenResponseClient`), with a parameters converter for the assertion and a headers converter for the DPoP proof. Spring Security's login and its `OAuth2AuthorizedClientManager` use them.
+- `sign-requests` pushes the parameters as a request object signed with the same key. Spring Security still builds the request, with state, nonce and PKCE, and keeps it for the callback.
+- `response-mode: jwt` adds `LumoAuthJarmCallbackFilter` to the chain. It verifies the signed `response` of the callback (the organization's signature, `iss`, `aud`, `exp`) before Spring Security reads the code. A refused response, and a callback without a signed response, fail the sign-in.
+- `dpop` signs a proof for PAR, the code exchange, the refresh and UserInfo. LumoAuth then binds the session's tokens to the key. The starter's checks with the session's token present it as `DPoP`. For your own calls with the token, add the bean `lumoAuthDpopRequestInterceptor` after the interceptor that sets the token:
+
+```java
+RestClient api = RestClient.builder()
+    .requestInterceptor(new OAuth2ClientHttpRequestInterceptor(authorizedClientManager))
+    .requestInterceptor(lumoAuthDpopRequestInterceptor)
+    .build();
+```
+
+Spring Security 7.1 has DPoP support only for resource servers, so these client pieces are the starter's own, plugged into Spring Security's extension points. A refresh keeps the session's ID token, so sign-out still sends `id_token_hint`.
 
 #### Authorize methods
 
@@ -750,6 +969,26 @@ When the budget is spent, LumoAuth refuses every metered call of the agent (Ask,
 
 A `LumoAgent` also exposes the namespaces with the agent's token: `agents()`, `approvals()`, `jit()`, `delegation()`, `mcp()` and `permissions()`. `agent.client()` returns the underlying `LumoAuth`.
 
+`ask` takes the W3C `traceparent` of your current span as a third argument. LumoAuth writes its trace ID into the audit entries of the decision, so they line up with your own trace. The SDK refuses a malformed value before it sends anything.
+
+```java
+agent.ask("files:delete", Map.of("path", "/finance/q4.xlsx"), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+```
+
+An agent with the **Private key JWT** identity type has no secret. Give it its key, and every token request carries a new signed client assertion. Register `signer.jwks()` on the agent. `AGENT_PRIVATE_KEY` and `AGENT_KEY_ID` work as well.
+
+```java
+LumoAgent agent = LumoAgent.builder()
+    .clientId("agt_0123456789abcdef")
+    .privateKey(ClientAssertionSigner.fromPem(System.getenv("AGENT_PRIVATE_KEY"), "agent-2026-11"))
+    .dpop(DpopProofSigner.generate())          // optional: bind every token of the agent to a key
+    .build();
+agent.tokenType();                              // "DPoP" when the token is bound
+agent.clientAuthentication();                   // how the agent authenticates, for introspection and the like
+```
+
+With `dpop`, the client-credentials grant carries a DPoP proof, and every call presents the token as `DPoP` with a proof. `JitContext` and `DelegationChain` do the same. An agent for which LumoAuth issues only DPoP-bound tokens needs it.
+
 ### Ask a human for approval
 
 Some actions need a person's approval first. `require` creates the approval and sends a push notification to the approver's phone. It then polls until the person answers, and it returns the result or throws.
@@ -813,6 +1052,18 @@ The request is a set of RFC 9396 authorization details. A person must approve a 
 `callWithEscalation(method, url, body)` makes the call first. If the resource answers 403 with an `Insufficient-Authorization-Details` challenge, it requests those permissions, waits for the decision and retries once.
 
 The lower-level `jit()` namespace offers the same steps one by one: `createTask`, `request`, `status`, `token`, `completeTask` and `evaluateTask`. `jit().pending()` lists the requests that are pending review. It is for the people who review them: it needs a user access token with the `jit:approve` scope.
+
+#### Verify a JIT token on your API
+
+An API or an MCP server that receives a JIT token (for example in `X-LumoAuth-Jit-Token`, next to the access token) verifies it locally:
+
+```java
+JitTokenVerifier verifier = JitTokenVerifier.builder().issuer("https://app.lumoauth.dev/orgs/acme-corp/api/v1").build();
+JitToken jit = verifier.verify(jitHeader, accessTokenClaims);         // the verified access token of the same request
+jit.covers(List.of(Map.of("type", "invoice", "actions", List.of("refund"), "identifier", "INV-1001")));
+```
+
+A JIT token is not an access token: its `typ` is `JWT`, its `aud` is the organization slug, `jit` is `true`, and the approval is in `permissions.authorization_details`. The verifier checks the signature against the organization's keys (RS, PS or ES algorithms), the issuer, the organization, `exp`, `nbf` and `iat`, and that the token belongs to the caller: its `sub` is the caller's `sub`, and its agent is the caller's agent (`act.sub` of a delegated token, else `sub`). So an agent's own approval does not work in a call that it makes for a user, and another agent can never use it. `covers` and `missing` match required entries by `type`, `actions`, `locations` and `identifier`, with `*` as a wildcard. `verify(token, expectedSubject, expectedAgent, requiredDetails)` does all of it in one call. A refusal throws `TokenVerificationException` (`invalid_jit_token` or `jit_token_not_for_caller`). The token cannot show a revocation: for an action with consequences, also introspect it.
 
 ### Act on behalf of a user
 
@@ -881,6 +1132,31 @@ TokenResponse forInventory = lumo.auth().tokenExchange(
 
 For `private_key_jwt`, pass `ClientAuthentication.privateKeyJwt(clientId, () -> signedAssertion())`. The SDK does not sign the assertion: sign it with your JOSE library, with `iss` and `sub` set to the client ID, `aud` set to the organization's issuer, a short `exp` and a new `jti`. The SDK calls the function once for each request, because LumoAuth accepts each `jti` once.
 
+### Use the Token Vault
+
+The Token Vault keeps the tokens of outside APIs (Google, GitHub, Slack, …) for your agents. An agent asks for a live token when it needs one. Refresh tokens never leave LumoAuth.
+
+```java
+List<AgentConnection> connections = agent.listConnections();      // the connections that this agent may use
+ConnectionToken machine = agent.getConnectionToken("conn_7c1e9a3f5b2d4e6a8c0f1b3d");
+ConnectionToken forMaya = agent.getConnectionToken("conn_7c1e9a3f5b2d4e6a8c0f1b3d", "maya@acme.com");
+http.header("Authorization", "Bearer " + forMaya.accessToken());  // use it at once; never log or store it
+```
+
+For a user-delegated connection, name the user. LumoAuth issues the token only when the agent may act on behalf of users and the user allowed this agent on their account. The answers map to the usual exceptions: `grant_not_found` and `connection_not_found` are `LumoAuthNotFoundException`, `agent_not_allowed`, `delegation_not_permitted`, `delegation_not_allowed` and `connection_disabled` are `LumoAuthPermissionDeniedException`, and a spent budget is `LumoAuthBudgetExceededException`. Ask again for the next call: LumoAuth renews the token when needed.
+
+### Attest a workload
+
+Workload attestation gives an agent a short-lived token for the OIDC token of its runtime (GitHub Actions, GCP, AWS, Kubernetes, Azure, SPIFFE). No client secret is involved.
+
+```java
+LumoAuth lumo = LumoAuth.builder().orgId("acme-corp").apiKey(null).withoutCredential().dpop(DpopProofSigner.generate()).build();
+WorkloadToken token = lumo.agents().attest("agt_0123456789abcdef", System.getenv("ACTIONS_ID_TOKEN"), "orders:read");
+token.accessToken(); token.tokenType(); token.identity();     // "DPoP" when bound; the verified workload identity
+```
+
+The request carries no credential of the client. With a DPoP signer it carries a proof, and the token comes back bound to the key. The optional scopes narrow the token to some of the agent's capabilities. A token that LumoAuth cannot verify is `LumoAuthAuthenticationException` (`attestation_rejected`).
+
 ### Get a token for an MCP server
 
 ```java
@@ -891,7 +1167,24 @@ detail.expiresIn(); detail.scopes();
 
 `mcpToken` exchanges the agent's token for a token that is bound to one MCP server. Pass the MCP server's registered Resource URI, which is its https URL and its RFC 8707 resource identifier. The SDK sends it as `resource`, and LumoAuth sets the token's `aud` from it. The SDK also sends it as `audience`, which LumoAuth ignores. The SDK checks the URI first. When it is not an absolute http(s) URL, the SDK throws `LumoAuthValidationException` and sends nothing. LumoAuth accepts `http` only for localhost and private hosts.
 
-The token names exactly one MCP server. It works only at that server, and LumoAuth's own API rejects it. `mcpToken` does not send a DPoP proof. A server that requires DPoP needs a DPoP-bound exchange instead.
+The token names exactly one MCP server. It works only at that server, and LumoAuth's own API rejects it. With a DPoP signer on the agent, the exchange carries a proof and the token is bound to the key (`detail.tokenType()` is `DPoP`). A server that requires DPoP needs that.
+
+#### Connect with the official MCP Java SDK
+
+`LumoAuthMcpTransport` plugs the agent's credentials into the official MCP Java SDK (`io.modelcontextprotocol.sdk:mcp`, version 2). It is not a second MCP client: the SDK speaks MCP, and LumoAuth adds the credentials.
+
+```java
+McpAuthorization auth = McpAuthorization.builder(agent).build();       // or .resource("https://mcp.example.com/mcp")
+HttpClientStreamableHttpTransport transport = LumoAuthMcpTransport
+    .configure(HttpClientStreamableHttpTransport.builder("https://mcp.example.com").endpoint("/mcp"), auth)
+    .build();
+try (McpSyncClient client = McpClient.sync(transport).build()) {
+    client.initialize();
+    client.listTools();
+}
+```
+
+Add the MCP SDK to your build; this SDK does not bring it. Each request gets the agent's MCP token for the server's resource, renewed a minute before it expires. A DPoP-bound token goes out as `DPoP` with a proof per request. On a 401, the transport replays the request at most twice: after a `use_dpop_nonce` challenge, with the server's nonce; and after a challenge with `resource_metadata`, which the transport reads once (RFC 9728). Without a configured resource, it uses the `resource` of that metadata, but only when that is the address being called: a server cannot get a token for another API this way. A 403 is not replayed. For the 2026-07-28 transport (`HttpClientMcpTransport`), the same `configure` method exists. `McpAuthorization.headersFor(method, uri)` gives the headers for any other HTTP client.
 
 #### Check a tool call on your MCP server
 
@@ -1238,7 +1531,8 @@ Every exception is unchecked and extends `LumoAuthException`. Each one has a sta
 ```
 LumoAuthException
 ├── LumoAuthApiException                  any non-2xx response: statusCode(), body(), bodyAsMap(), bodyField(key)
-│   ├── LumoAuthAuthenticationException   401: the credential is missing, wrong or expired
+│   ├── LumoAuthAuthenticationException   401: the credential is missing, wrong or expired; invalid_client
+│   │   └── TokenVerificationException    a local token check failed (io.lumoauth.verify)
 │   ├── LumoAuthPermissionDeniedException 403: the caller may not do this; requiredScopes() on a scope refusal
 │   ├── LumoAuthNotFoundException         404
 │   └── LumoAuthRateLimitException        429: retryAfter() is an Optional<Duration>
@@ -1246,8 +1540,8 @@ LumoAuthException
 ├── LumoAuthValidationException           bad input, or a response that the SDK cannot use (issues())
 ├── LumoAuthConfigException               missing or invalid configuration
 ├── LumoAuthNetworkException              transport failure; getCause() is the IOException
-├── LumoAuthApprovalDeniedException       a person said no (approval())
-├── LumoAuthApprovalTimeoutException      nobody answered in time (approval())
+├── LumoAuthApprovalDeniedException       a person said no (approval(); null for the device flow and CIBA)
+├── LumoAuthApprovalTimeoutException      nobody answered in time (approval(); null for the device flow and CIBA)
 └── LumoAuthApprovalNotDeliveredException the prompt reached no device (reason(), taskId())
 ```
 
@@ -1268,6 +1562,8 @@ LumoAuthException
 | `LumoAuthBudgetExceededException` | `budget_exceeded` for LumoAuth's 429, `BUDGET_EXCEEDED` from `checkBudget()` |
 
 A scope refusal has the code `forbidden`, because the server's body sets `error: "forbidden"`. Check the exception type, not the code, to detect a denial.
+
+Some OAuth error codes choose the exception whatever the status, so a catch keeps working when LumoAuth changes a status: `invalid_client` is `LumoAuthAuthenticationException`, `unauthorized_client` and `access_denied` are `LumoAuthPermissionDeniedException`, and `budget_exceeded` is `LumoAuthBudgetExceededException`. The polling of the device flow and CIBA throws `LumoAuthApprovalDeniedException` for `access_denied` and `LumoAuthApprovalTimeoutException` for `expired_token`. Local token checks throw `TokenVerificationException`, a `LumoAuthAuthenticationException`.
 
 ```java
 try {
@@ -1332,9 +1628,19 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `exchangeCode(CodeExchangeRequest)` | Exchange an authorization code for tokens |
 | `refreshToken(RefreshTokenRequest)` | Get new tokens with a refresh token |
 | `clientCredentials(clientId, clientSecret, scopes...)` | Get a token for a confidential client |
+| `clientCredentials(ClientAuthentication, scopes[, resource])` | The same with any client authentication, optionally for one API |
+| `exchangeCode(CodeExchangeRequest, ClientAuthentication)` | Exchange a code with any client authentication |
 | `tokenExchange(TokenExchangeRequest)` | RFC 8693 token exchange |
 | `revoke(RevokeRequest)` | Revoke a token |
 | `userinfo([accessToken])` | Read the OpenID Connect UserInfo |
+| `deviceAuthorization(DeviceAuthorizationRequest)`, `pollDeviceToken(deviceCode, TokenPollOptions)` | The device flow (RFC 8628) |
+| `backchannelAuthorize(BackchannelAuthorizationRequest)`, `pollBackchannelToken(authReqId, TokenPollOptions)` | CIBA, poll mode |
+| `pushAuthorizationRequest(params or requestObject, ClientAuthentication)`, `authorizationUrl(clientId, requestUri)` | PAR (RFC 9126) |
+| `createRequestObject(params, SigningKey[, lifetime])` | A signed request object (JAR, RFC 9101) |
+| `verifyAuthorizationResponse(responseJwt, clientId[, expectedState])` | Verify a JARM response |
+| `clientAttestationHeaders(attestation, instanceKey, challenge)` | The two headers of attestation-based client authentication |
+| `introspect(token[, tokenTypeHint], ClientAuthentication)` | Token introspection (RFC 7662) |
+| `registerClient(metadata[, initialAccessToken])`, `getClientConfiguration(clientId, registrationAccessToken)` | Dynamic client registration (RFC 7591, RFC 7592) |
 
 ### `lumo.agents()` and `LumoAgent`
 
@@ -1346,7 +1652,11 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `info()`, `capabilities()`, `budget()` | UserInfo, capability list and budget of the agent | agent |
 | `register(RegisterAgentRequest)` | Register a new agent | user token with `admin:agents:write` |
 | `LumoAgent.identity()`, `hasCapability`, `requireCapability`, `checkBudget` | Cached identity and guard methods | agent |
-| `LumoAgent.authenticate(scopes...)`, `accessToken()`, `tokenScopes()` | Token handling | agent |
+| `LumoAgent.authenticate(scopes...)`, `accessToken()`, `tokenScopes()`, `tokenType()` | Token handling | agent |
+| `ask(action, context, traceparent)` | Ask, with the W3C trace context of the caller | agent or user |
+| `listConnections()`, `getConnectionToken(connectionId[, userId])` | Token Vault | agent |
+| `attest(agentId, attestationToken, scopes...)` | Workload attestation | none (the workload's OIDC token) |
+| `LumoAgent.clientAuthentication()`, `createClientAssertion()` | The agent's client authentication, a new assertion | agent |
 
 ### `lumo.approvals()`
 

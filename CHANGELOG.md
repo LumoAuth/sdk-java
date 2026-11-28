@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+- **New (starter):** a FAPI 2 sign-in with properties: `lumoauth.login.private-key` (+ `key-id`,
+  `key-algorithm`) makes the registration `private_key_jwt` for PAR, the code exchange and the
+  refresh (Spring Security's `RestClient...TokenResponseClient` beans with an assertion converter);
+  `sign-requests` pushes a signed request object; `response-mode: jwt` adds
+  `LumoAuthJarmCallbackFilter`, which verifies the signed callback before Spring Security uses the
+  code; `dpop` (+ `dpop-private-key`) binds the tokens to a key: proofs on PAR, the code exchange,
+  the refresh and UserInfo (an `OidcUserService` bean), the starter's checks with the session's
+  token, and the bean `lumoAuthDpopRequestInterceptor` for the app's own `RestClient` calls. PKCE
+  is added for confidential applications too.
+- **Fixed:** `AuthorizationCodeFlow.refresh` lost the ID token when the refresh answer had none, so
+  sign-out had no `id_token_hint`; it now keeps the earlier one, as it keeps the refresh token.
+- **New:** the device flow (RFC 8628): `auth().deviceAuthorization(DeviceAuthorizationRequest)` and
+  `auth().pollDeviceToken(deviceCode, TokenPollOptions)`. Polling waits the server's interval (5 s
+  by default), adds 5 s on `slow_down`, and throws `LumoAuthApprovalDeniedException` for
+  `access_denied` and `LumoAuthApprovalTimeoutException` for `expired_token` or the deadline.
+- **New:** CIBA for an application, poll mode: `auth().backchannelAuthorize(BackchannelAuthorizationRequest)`
+  and `auth().pollBackchannelToken(authReqId, TokenPollOptions)`, with the polling rules of the
+  device flow.
+- **New:** pushed authorization requests (RFC 9126): `auth().pushAuthorizationRequest(params or
+  requestObject, ClientAuthentication)` and `auth().authorizationUrl(clientId, requestUri)`.
+  `AuthorizationCodeFlow.Builder.usePar(true)` pushes each sign-in request.
+- **New (starter):** `lumoauth.login.use-par=true` pushes each sign-in request of Spring Security's
+  OAuth login (Spring Security 7.1 has no client-side PAR). The resolver is the bean
+  `LumoAuthPushedAuthorizationRequestResolver`.
+- **New:** signed request objects (JAR, RFC 9101): `auth().createRequestObject(params, SigningKey)`;
+  JARM: `auth().verifyAuthorizationResponse(responseJwt, clientId, expectedState)`.
+  `AuthorizationCodeFlow` takes `requestObjectKey`, `responseMode("jwt")` (the callback's
+  `response` is then verified and required) and `clientAuthentication`.
+- **New:** token introspection (RFC 7662): `auth().introspect(token[, hint], ClientAuthentication)`.
+  An inactive token is a result (`active() == false`), not an exception.
+- **New:** dynamic client registration (RFC 7591 / 7592): `auth().registerClient(metadata[,
+  initialAccessToken])` and `auth().getClientConfiguration(clientId, registrationAccessToken)`.
+- **New:** signing keys on the JDK's own providers (`io.lumoauth.jose`): `SigningKey` (EC P-256 /
+  P-384 / P-521, Ed25519, RSA; PKCS#8, PKCS#1 and SEC 1 PEMs), `ClientAssertionSigner`
+  (`private_key_jwt`, RFC 7523) and `DpopProofSigner` (RFC 9449). `ClientAuthentication` gains
+  `none(clientId)`, `privateKeyJwt(clientId, signer)` and `attestation(clientId, attestation,
+  instanceKey)` (`attest_jwt_client_auth`; a PoP with `exp` per request);
+  `auth().clientAttestationHeaders(...)` builds the two headers yourself. A request that is sent
+  again after `use_dpop_nonce` carries a new assertion or PoP.
+- **New:** DPoP: `LumoAuth.builder().dpop(signer)` and `LumoAgent.builder().dpop(signer)` bind the
+  tokens to a key; requests carry `Authorization: DPoP` with a proof, and a `use_dpop_nonce`
+  answer is retried once with the server's nonce. `JitContext` and `DelegationChain` keep the
+  agent's binding.
+- **New:** `private_key_jwt` agents: `LumoAgent.builder().privateKey(signer)` (or `privateKeyPem`
+  and `keyId`, `AGENT_PRIVATE_KEY` and `AGENT_KEY_ID`); `tokenType()`, `clientAuthentication()`,
+  `createClientAssertion()`, `issuer()`.
+- **New:** `ask(action, context, traceparent)` sends the W3C `traceparent` header, as the JS and
+  Python SDKs do; a malformed value is refused before the request.
+- **New:** the Token Vault for agents: `listConnections()` and `getConnectionToken(connectionId[,
+  userId])`.
+- **New:** workload attestation: `agents().attest(agentId, attestationToken, scopes...)`, without a
+  client credential, with a DPoP proof when the client has a signer.
+- **New:** local verification (`io.lumoauth.verify`): `AccessTokenVerifier` for `at+jwt` access
+  tokens (issuer, `aud` = your API, `exp` / `nbf`, `token_use`, the DPoP binding of `cnf.jkt`, a
+  replay cache for proofs) and `JitTokenVerifier` for JIT tokens (the rules of the MCP packages and
+  the other SDKs, including the binding to the caller); `IssuerKeys` reads the organization's
+  keys through discovery and caches them.
+- **New:** `io.lumoauth.mcp.LumoAuthMcpTransport` for the official MCP Java SDK 2.x (an optional
+  dependency): a request customizer and an authorization error handler that add the agent's MCP
+  token (renewed before it expires, DPoP-bound when the agent has a signer) and handle the 401
+  challenges (`use_dpop_nonce`, one read of `resource_metadata`). `McpAuthorization` works with
+  any HTTP client. `mcp().tokenDetailed(serverId, subjectToken, scopes)` is new.
+- **Changed:** the OAuth error codes `invalid_client`, `unauthorized_client` and `access_denied`
+  choose the exception whatever the status (contract `body_code_map`): `invalid_client` is
+  `LumoAuthAuthenticationException` (also on 400), `unauthorized_client` and `access_denied` are
+  `LumoAuthPermissionDeniedException` (also on 400). Code that caught `LumoAuthApiException` keeps
+  working.
+- **Changed:** `Routes` has every route of the contract, among them `agents.attest`, the vault,
+  device, PAR, CIBA, introspection and registration routes.
 - **Fixed:** the consent flow of `DelegationChain`. It built the authorization URL with the agent's
   client ID, which LumoAuth refuses ("Unknown Application"), and redeemed the code, refreshed and
   revoked with the agent's credentials. New `DelegationChain(agent, ConsentApplication)`: the URL

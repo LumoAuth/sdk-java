@@ -8,6 +8,7 @@ import io.lumoauth.errors.LumoAuthApiException;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthNetworkException;
 import io.lumoauth.errors.LumoAuthValidationException;
+import io.lumoauth.jose.DpopProofSigner;
 
 import java.io.IOException;
 import java.net.URI;
@@ -57,7 +58,8 @@ public final class HttpTransport {
 
     /**
      * Everything a transport needs; {@code null} fields take their defaults. A {@code customDomain}
-     * that is set wins over {@code baseUrl}: the base URL is then not used for any request.
+     * that is set wins over {@code baseUrl}: the base URL is then not used for any request. With a
+     * {@code dpop} signer the bearer token of {@code tokenProvider} is treated as DPoP-bound.
      */
     public record Config(
         String baseUrl,
@@ -69,12 +71,21 @@ public final class HttpTransport {
         boolean skipCertValidation,
         Map<String, String> headers,
         String userAgent,
-        String customDomain
+        String customDomain,
+        DpopProofSigner dpop
     ) {
+        /** A configuration without a DPoP signer. */
+        public Config(String baseUrl, String orgId, String apiKey, TokenProvider tokenProvider, Duration timeout,
+                      HttpClient httpClient, boolean skipCertValidation, Map<String, String> headers, String userAgent,
+                      String customDomain) {
+            this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent,
+                customDomain, null);
+        }
+
         /** A configuration without a custom domain. */
         public Config(String baseUrl, String orgId, String apiKey, TokenProvider tokenProvider, Duration timeout,
                       HttpClient httpClient, boolean skipCertValidation, Map<String, String> headers, String userAgent) {
-            this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent, null);
+            this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent, null, null);
         }
 
         /**
@@ -87,7 +98,8 @@ public final class HttpTransport {
                 + ", apiKey=" + io.lumoauth.model.Models.secret(apiKey)
                 + ", tokenProvider=" + io.lumoauth.model.Models.secret(tokenProvider)
                 + ", timeout=" + timeout + ", skipCertValidation=" + skipCertValidation
-                + ", headers=" + io.lumoauth.model.Models.names(headers) + ", userAgent=" + userAgent + "]";
+                + ", headers=" + io.lumoauth.model.Models.names(headers) + ", userAgent=" + userAgent
+                + ", dpop=" + io.lumoauth.model.Models.secret(dpop) + "]";
         }
     }
 
@@ -106,6 +118,7 @@ public final class HttpTransport {
     private final HttpClient httpClient;
     private final Map<String, String> headers;
     private final String userAgent;
+    private final DpopProofSigner dpop;
 
     public HttpTransport(Config cfg) {
         this.customDomain = normalizeCustomDomain(cfg.customDomain());
@@ -125,6 +138,7 @@ public final class HttpTransport {
         this.headers = cfg.headers() == null ? Map.of() : Map.copyOf(cfg.headers());
         this.userAgent = cfg.userAgent() == null || cfg.userAgent().isBlank() ? Version.userAgent() : cfg.userAgent();
         this.httpClient = cfg.httpClient() != null ? cfg.httpClient() : buildClient(this.timeout, cfg.skipCertValidation());
+        this.dpop = cfg.dpop();
     }
 
     private static HttpClient buildClient(Duration timeout, boolean skipCertValidation) {
@@ -199,6 +213,11 @@ public final class HttpTransport {
 
     public Duration timeout() {
         return timeout;
+    }
+
+    /** The DPoP signer of this transport, or empty. With one, bearer tokens travel as DPoP-bound tokens. */
+    public Optional<DpopProofSigner> dpop() {
+        return Optional.ofNullable(dpop);
     }
 
     /** The current bearer token from the provider, or empty when there is none. */
@@ -368,16 +387,46 @@ public final class HttpTransport {
      */
     public HttpResponse<byte[]> sendRaw(String method, String pathOrUrl, ApiRequest request) {
         ApiRequest req = request == null ? ApiRequest.empty() : request;
-        String target = pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
+        String address = pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
             ? pathOrUrl : baseUrl + requestPath(pathOrUrl);
         if (!req.queryParams().isEmpty()) {
-            target += (target.contains("?") ? "&" : "?") + formEncode(req.queryParams());
+            address += (address.contains("?") ? "&" : "?") + formEncode(req.queryParams());
         }
+        final String target = address;
+        Attempt first = attempt(method, target, req, null);
+        if (!first.proofSent()) {
+            return first.response();
+        }
+        // RFC 9449 §8: remember the server's nonce, and send once more when it asks for one.
+        String fresh = first.response().headers().firstValue(DpopProofSigner.NONCE_HEADER).orElse(null);
+        if (fresh == null || fresh.isBlank()) {
+            return first.response();
+        }
+        dpop.setNonce(target, fresh);
+        if (!wantsNonce(first.response())) {
+            return first.response();
+        }
+        Attempt second = attempt(method, target, req, fresh);
+        second.response().headers().firstValue(DpopProofSigner.NONCE_HEADER).ifPresent(n -> dpop.setNonce(target, n));
+        return second.response();
+    }
 
+    /** One request on the wire, and whether it carried a DPoP proof. */
+    private record Attempt(HttpResponse<byte[]> response, boolean proofSent) {
+    }
+
+    private Attempt attempt(String method, String target, ApiRequest req, String nonce) {
+        // Client authentication is applied per attempt: a retry carries a new assertion or PoP.
+        Map<String, String> form = req.formBody();
+        Map<String, String> attemptHeaders = new LinkedHashMap<>(req.headerValues());
+        if (req.authenticatorValue() != null) {
+            form = form == null ? new LinkedHashMap<>() : new LinkedHashMap<>(form);
+            req.authenticatorValue().accept(form, attemptHeaders);
+        }
         HttpRequest.BodyPublisher publisher = HttpRequest.BodyPublishers.noBody();
         String contentType = null;
-        if (req.formBody() != null) {
-            publisher = HttpRequest.BodyPublishers.ofString(formEncode(req.formBody()), StandardCharsets.UTF_8);
+        if (form != null) {
+            publisher = HttpRequest.BodyPublishers.ofString(formEncode(form), StandardCharsets.UTF_8);
             contentType = "application/x-www-form-urlencoded";
         } else if (req.rawBody() != null) {
             publisher = HttpRequest.BodyPublishers.ofByteArray(req.rawBody());
@@ -393,7 +442,8 @@ public final class HttpTransport {
         } catch (IllegalArgumentException e) {
             throw new LumoAuthValidationException("could not build the request for " + target + ": " + e.getMessage(), e);
         }
-        builder.method(method.toUpperCase(Locale.ROOT), publisher)
+        String verb = method.toUpperCase(Locale.ROOT);
+        builder.method(verb, publisher)
             .timeout(req.timeoutOverride() != null ? req.timeoutOverride() : timeout)
             .header("Accept", "application/json")
             .header("User-Agent", userAgent);
@@ -401,17 +451,22 @@ public final class HttpTransport {
             builder.header("Content-Type", contentType);
         }
         Map<String, String> merged = new LinkedHashMap<>(headers);
-        merged.putAll(req.headerValues());
+        merged.putAll(attemptHeaders);
         final boolean hasBodyType = contentType != null;
         merged.forEach((k, v) -> {
             if (!hasBodyType || !"Content-Type".equalsIgnoreCase(k)) {
                 builder.setHeader(k, v);
             }
         });
-        injectCredentials(builder, merged, req);
+        String boundToken = injectCredentials(builder, merged, req);
+        boolean proofSent = false;
+        if (dpop != null && (boundToken != null || req.wantsDpopProof())) {
+            builder.setHeader("DPoP", dpop.createProof(verb, target, boundToken, nonce));
+            proofSent = true;
+        }
 
         try {
-            return httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+            return new Attempt(httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray()), proofSent);
         } catch (IOException e) {
             throw new LumoAuthNetworkException("request to " + target + " failed: " + e.getMessage(), e);
         } catch (InterruptedException e) {
@@ -420,26 +475,49 @@ public final class HttpTransport {
         }
     }
 
-    /** Adds exactly one credential header, unless the caller supplied one or asked for none. */
-    private void injectCredentials(HttpRequest.Builder builder, Map<String, String> present, ApiRequest req) {
+    /**
+     * Does a response ask for a retry with a fresh DPoP nonce? A 400 {@code {"error":"use_dpop_nonce"}}
+     * (token endpoint) or a 401 whose {@code WWW-Authenticate} names {@code use_dpop_nonce} (resource).
+     */
+    static boolean wantsNonce(HttpResponse<byte[]> response) {
+        if (response.statusCode() == 401) {
+            return response.headers().allValues("WWW-Authenticate").stream()
+                .anyMatch(v -> v.toLowerCase(Locale.ROOT).contains(DpopProofSigner.USE_DPOP_NONCE));
+        }
+        if (response.statusCode() == 400 && parseBody(response.body()) instanceof Map<?, ?> body) {
+            return DpopProofSigner.USE_DPOP_NONCE.equals(body.get("error"));
+        }
+        return false;
+    }
+
+    /**
+     * Adds exactly one credential header, unless the caller supplied one or asked for none. Returns the
+     * bearer token when it went out as a DPoP-bound token (the proof then carries its {@code ath}).
+     */
+    private String injectCredentials(HttpRequest.Builder builder, Map<String, String> present, ApiRequest req) {
         if (req.isNoAuth()) {
-            return;
+            return null;
         }
         for (String name : present.keySet()) {
             if (name.equalsIgnoreCase("Authorization") || name.equalsIgnoreCase("X-API-Key")) {
-                return;
+                return null;
             }
         }
         Optional<String> bearer = bearerToken();
         if (bearer.isPresent()) {
+            if (dpop != null) {
+                builder.setHeader("Authorization", "DPoP " + bearer.get());
+                return bearer.get();
+            }
             builder.setHeader("Authorization", "Bearer " + bearer.get());
-            return;
+            return null;
         }
         if (apiKey != null) {
             // API keys travel in X-API-Key, leaving Authorization free for
             // bearer tokens. Sending both is a server-side error.
             builder.setHeader("X-API-Key", apiKey);
         }
+        return null;
     }
 
     // ── Error mapping ─────────────────────────────────────────────────

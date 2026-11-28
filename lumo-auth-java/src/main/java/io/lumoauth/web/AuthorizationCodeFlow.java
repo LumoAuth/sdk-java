@@ -4,7 +4,11 @@ import io.lumoauth.LumoAuth;
 import io.lumoauth.errors.LumoAuthAuthenticationException;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthValidationException;
+import io.lumoauth.jose.SigningKey;
+import io.lumoauth.model.AuthorizationResponse;
 import io.lumoauth.model.AuthorizationUrlRequest;
+import io.lumoauth.model.ClientAuthentication;
+import io.lumoauth.model.PushedAuthorizationResponse;
 import io.lumoauth.model.CodeExchangeRequest;
 import io.lumoauth.model.RefreshTokenRequest;
 import io.lumoauth.model.RevokeRequest;
@@ -19,6 +23,12 @@ import java.util.Optional;
  * The OAuth 2.1 Authorization Code + PKCE flow as framework-neutral steps, for
  * web apps that are not on Spring (the Spring Boot starter wires Spring
  * Security's own OIDC login instead).
+ *
+ * <p>Options for high-assurance applications: {@link Builder#usePar} pushes each request first (RFC
+ * 9126; the browser sees only the client ID and a reference), {@link Builder#requestObjectKey} signs the
+ * request (JAR, RFC 9101), {@link Builder#responseMode} asks for a signed response ({@code jwt}: JARM),
+ * which {@link #complete} verifies, and {@link Builder#clientAuthentication} authenticates the
+ * application with a key instead of a secret.
  *
  * <pre>{@code
  * AuthorizationCodeFlow flow = AuthorizationCodeFlow.builder(lumo, clientId, "https://app.example.com/auth/callback")
@@ -62,6 +72,10 @@ public final class AuthorizationCodeFlow {
     private final String clientSecret;
     private final String redirectUri;
     private final String scope;
+    private final boolean usePar;
+    private final ClientAuthentication clientAuthentication;
+    private final String responseMode;
+    private final SigningKey requestObjectKey;
 
     private AuthorizationCodeFlow(Builder b) {
         if (b.lumo == null) {
@@ -78,6 +92,16 @@ public final class AuthorizationCodeFlow {
         this.clientSecret = b.clientSecret;
         this.redirectUri = b.redirectUri;
         this.scope = b.scope == null || b.scope.isBlank() ? AuthorizationUrlRequest.DEFAULT_SCOPE : b.scope;
+        this.usePar = b.usePar;
+        this.responseMode = b.responseMode == null || b.responseMode.isBlank() ? null : b.responseMode;
+        this.requestObjectKey = b.requestObjectKey;
+        if (b.clientAuthentication != null) {
+            this.clientAuthentication = b.clientAuthentication;
+        } else if (b.clientSecret != null && !b.clientSecret.isBlank()) {
+            this.clientAuthentication = ClientAuthentication.secretPost(b.clientId, b.clientSecret);
+        } else {
+            this.clientAuthentication = ClientAuthentication.none(b.clientId);
+        }
     }
 
     public static Builder builder(LumoAuth lumo, String clientId, String redirectUri) {
@@ -88,11 +112,26 @@ public final class AuthorizationCodeFlow {
     public PendingLogin start(String returnTo) {
         Pkce.Pair pkce = Pkce.generate();
         String state = Pkce.randomToken(32);
-        String url = lumo.auth().authorizationUrl(AuthorizationUrlRequest.builder(clientId, redirectUri)
+        AuthorizationUrlRequest.Builder request = AuthorizationUrlRequest.builder(clientId, redirectUri)
             .scope(scope)
             .state(state)
-            .codeChallenge(pkce.challenge())
-            .build());
+            .codeChallenge(pkce.challenge());
+        if (responseMode != null) {
+            request.extra("response_mode", responseMode);
+        }
+        AuthorizationUrlRequest params = request.build();
+        String url;
+        if (usePar) {
+            PushedAuthorizationResponse pushed = requestObjectKey != null
+                ? lumo.auth().pushAuthorizationRequest(lumo.auth().createRequestObject(params, requestObjectKey), clientAuthentication)
+                : lumo.auth().pushAuthorizationRequest(params, clientAuthentication);
+            url = lumo.auth().authorizationUrl(clientId, pushed.requestUri());
+        } else if (requestObjectKey != null) {
+            url = lumo.auth().authorizationUrl(AuthorizationUrlRequest.builder(clientId, redirectUri).scope(scope)
+                .extra("request", lumo.auth().createRequestObject(params, requestObjectKey)).build());
+        } else {
+            url = lumo.auth().authorizationUrl(params);
+        }
         return new PendingLogin(state, pkce.verifier(), redirectUri, sanitizeReturnTo(returnTo, "/"), url);
     }
 
@@ -110,6 +149,19 @@ public final class AuthorizationCodeFlow {
         if (pending == null) {
             throw new LumoAuthAuthenticationException(0, null, "no login in progress", null);
         }
+        String response = callbackParams.get("response");
+        if (response != null && !response.isBlank()) {
+            // JARM: the parameters come signed; the verification checks the state too.
+            AuthorizationResponse verified = lumo.auth().verifyAuthorizationResponse(response, clientId, pending.state());
+            Map<String, String> params = new java.util.LinkedHashMap<>();
+            putIfSet(params, "code", verified.code());
+            putIfSet(params, "state", verified.state());
+            putIfSet(params, "error", verified.error());
+            putIfSet(params, "error_description", verified.errorDescription());
+            callbackParams = params;
+        } else if (responseMode != null && responseMode.endsWith("jwt")) {
+            throw new LumoAuthAuthenticationException(0, null, "the callback has no signed response although the request asked for one", null);
+        }
         String error = callbackParams.get("error");
         if (error != null && !error.isBlank()) {
             String description = callbackParams.getOrDefault("error_description", "");
@@ -124,8 +176,7 @@ public final class AuthorizationCodeFlow {
             throw new LumoAuthAuthenticationException(0, null, "CSRF state mismatch", null);
         }
         TokenResponse tokens = lumo.auth().exchangeCode(CodeExchangeRequest.of(code, pending.redirectUri(), clientId)
-            .clientSecret(clientSecret)
-            .codeVerifier(pending.codeVerifier()));
+            .codeVerifier(pending.codeVerifier()), clientAuthentication);
         UserInfo user = lumo.auth().userinfo(tokens.accessToken());
         return new SignedIn(user, tokens, expiry(tokens));
     }
@@ -137,9 +188,14 @@ public final class AuthorizationCodeFlow {
         }
         TokenResponse refreshed = lumo.auth().refreshToken(
             RefreshTokenRequest.of(session.tokens().refreshToken(), clientId, clientSecret));
-        if (refreshed.refreshToken() == null || refreshed.refreshToken().isEmpty()) {
-            refreshed = new TokenResponse(refreshed.accessToken(), session.tokens().refreshToken(), refreshed.idToken(),
-                refreshed.tokenType(), refreshed.expiresIn(), refreshed.scope(), refreshed.issuedTokenType());
+        // A refresh answer may leave out the refresh token (no rotation) and the ID token: keep the earlier
+        // ones, so the session can still be renewed and sign-out still sends id_token_hint.
+        boolean keepRefresh = refreshed.refreshToken() == null || refreshed.refreshToken().isEmpty();
+        boolean keepId = refreshed.idToken() == null || refreshed.idToken().isEmpty();
+        if (keepRefresh || keepId) {
+            refreshed = new TokenResponse(refreshed.accessToken(), keepRefresh ? session.tokens().refreshToken() : refreshed.refreshToken(),
+                keepId ? session.tokens().idToken() : refreshed.idToken(), refreshed.tokenType(), refreshed.expiresIn(),
+                refreshed.scope(), refreshed.issuedTokenType());
         }
         return Optional.of(new SignedIn(session.user(), refreshed, expiry(refreshed)));
     }
@@ -177,6 +233,12 @@ public final class AuthorizationCodeFlow {
         return value;
     }
 
+    private static void putIfSet(Map<String, String> map, String key, String value) {
+        if (value != null) {
+            map.put(key, value);
+        }
+    }
+
     private static Instant expiry(TokenResponse tokens) {
         return tokens.expiresIn() > 0 ? Instant.now().plusSeconds(tokens.expiresIn()) : null;
     }
@@ -187,6 +249,10 @@ public final class AuthorizationCodeFlow {
         private final String redirectUri;
         private String clientSecret;
         private String scope;
+        private boolean usePar;
+        private ClientAuthentication clientAuthentication;
+        private String responseMode;
+        private SigningKey requestObjectKey;
 
         private Builder(LumoAuth lumo, String clientId, String redirectUri) {
             this.lumo = lumo;
@@ -203,6 +269,44 @@ public final class AuthorizationCodeFlow {
         /** Defaults to {@code openid profile email}. */
         public Builder scope(String value) {
             this.scope = value;
+            return this;
+        }
+
+        /**
+         * Pushes each authorization request to LumoAuth first (RFC 9126) and sends the browser with only
+         * the client ID and the reference. Needed when the application has "Require PAR" or a FAPI profile.
+         * Off by default.
+         */
+        public Builder usePar(boolean value) {
+            this.usePar = value;
+            return this;
+        }
+
+        /**
+         * How the application authenticates at the PAR and token endpoints, instead of
+         * {@link #clientSecret}: for example {@code ClientAuthentication.privateKeyJwt(clientId, signer)}.
+         */
+        public Builder clientAuthentication(ClientAuthentication value) {
+            this.clientAuthentication = value;
+            return this;
+        }
+
+        /**
+         * The {@code response_mode}. {@code jwt}, {@code query.jwt}, {@code fragment.jwt} or
+         * {@code form_post.jwt} asks for a signed response (JARM), which {@link AuthorizationCodeFlow#complete}
+         * verifies; a callback without it is then refused.
+         */
+        public Builder responseMode(String value) {
+            this.responseMode = value;
+            return this;
+        }
+
+        /**
+         * Signs each authorization request with this key (JAR, RFC 9101): pushed with {@link #usePar},
+         * else sent as the {@code request} parameter. Register the key's public JWK on the application.
+         */
+        public Builder requestObjectKey(SigningKey value) {
+            this.requestObjectKey = value;
             return this;
         }
 

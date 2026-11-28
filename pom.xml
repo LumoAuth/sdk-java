@@ -49,6 +49,8 @@
 
         <!-- Runtime -->
         <jackson.version>2.19.4</jackson.version>
+        <!-- Optional: the official MCP Java SDK, for io.lumoauth.mcp.LumoAuthMcpTransport (2.x API). -->
+        <mcp-sdk.version>2.2.0</mcp-sdk.version>
         <!-- The starter targets one Spring Boot major; see README "Spring Boot versions". -->
         <spring-boot.version>4.1.2</spring-boot.version>
 

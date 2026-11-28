@@ -295,6 +295,7 @@ public final class LumoAuth {
         private final Map<String, String> headers = new LinkedHashMap<>();
         private String userAgent;
         private boolean credentialOptional;
+        private io.lumoauth.jose.DpopProofSigner dpop;
 
         private Builder() {
         }
@@ -391,6 +392,17 @@ public final class LumoAuth {
         }
 
         /**
+         * Makes every bearer token of this client DPoP-bound (RFC 9449): requests carry
+         * {@code Authorization: DPoP <token>} and a proof with {@code ath}, and token, PAR and attestation
+         * requests carry a proof, so what they issue is bound to the key. A {@code use_dpop_nonce} answer
+         * is retried once. Use the signer with which the token was obtained.
+         */
+        public Builder dpop(io.lumoauth.jose.DpopProofSigner signer) {
+            this.dpop = signer;
+            return this;
+        }
+
+        /**
          * Allows building without a credential, for callers that only use
          * unauthenticated endpoints (discovery, token grants, {@code userinfo(token)}).
          * Calls that need a credential then fail at the server, not at build time.
@@ -404,7 +416,7 @@ public final class LumoAuth {
         HttpTransport.Config toConfig() {
             String url = baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl;
             return new HttpTransport.Config(url, orgId, apiKey, tokenProvider, timeout, httpClient,
-                skipCertValidation, headers, userAgent, customDomain);
+                skipCertValidation, headers, userAgent, customDomain, dpop);
         }
 
         /**

@@ -3,6 +3,7 @@ package io.lumoauth.internal;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 /**
  * One outbound call. Internal; resources build these.
@@ -20,6 +21,8 @@ public final class ApiRequest {
     private final Map<String, String> query = new LinkedHashMap<>();
     private final Map<String, String> headers = new LinkedHashMap<>();
     private boolean noAuth;
+    private boolean dpopProof;
+    private BiConsumer<Map<String, String>, Map<String, String>> authenticator;
     private Duration timeout;
 
     public static ApiRequest empty() {
@@ -72,6 +75,25 @@ public final class ApiRequest {
         return this;
     }
 
+    /**
+     * Asks for a DPoP proof without an access token when the transport has a DPoP signer: for the
+     * token, PAR and attestation endpoints, where the proof binds what is issued to the key.
+     */
+    public ApiRequest dpopProof() {
+        this.dpopProof = true;
+        return this;
+    }
+
+    /**
+     * Client authentication that is applied to each attempt: it adds form fields and headers to copies of
+     * the request's own. A request that is sent again (after {@code use_dpop_nonce}) thereby carries a new
+     * client assertion or attestation PoP: LumoAuth accepts each {@code jti} once.
+     */
+    public ApiRequest authenticator(BiConsumer<Map<String, String>, Map<String, String>> value) {
+        this.authenticator = value;
+        return this;
+    }
+
     public ApiRequest timeout(Duration timeout) {
         this.timeout = timeout;
         return this;
@@ -99,6 +121,14 @@ public final class ApiRequest {
 
     boolean isNoAuth() {
         return noAuth;
+    }
+
+    BiConsumer<Map<String, String>, Map<String, String>> authenticatorValue() {
+        return authenticator;
+    }
+
+    boolean wantsDpopProof() {
+        return dpopProof;
     }
 
     Duration timeoutOverride() {

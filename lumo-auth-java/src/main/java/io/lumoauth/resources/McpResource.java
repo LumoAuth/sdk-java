@@ -26,8 +26,8 @@ import java.util.Map;
  * (RFC 8693). Pass the server's registered Resource URI, which is its RFC 8707 resource identifier.
  * The SDK sends it as {@code resource}, and LumoAuth sets the issued token's {@code aud} from it.
  * The SDK also sends it as {@code audience}, which LumoAuth ignores. The token names exactly one
- * MCP server and works only at that server: LumoAuth's own API rejects it. This method does not
- * send a DPoP proof, so a server that requires DPoP needs a DPoP-bound exchange instead.
+ * MCP server and works only at that server: LumoAuth's own API rejects it. With a DPoP signer on the
+ * client the exchange carries a proof, and the token is bound to the key.
  *
  * <pre>{@code
  * String token = lumo.mcp().token("https://mcp.example.com/mcp");
@@ -75,13 +75,24 @@ public final class McpResource {
 
     /** {@link #token} with the full response: lifetime, type, and granted scope. */
     public McpToken tokenDetailed(String serverId, String subjectToken) {
+        return tokenDetailed(serverId, subjectToken, java.util.List.of());
+    }
+
+    /**
+     * {@link #tokenDetailed(String, String)} for some of the MCP server's scopes. Without scopes the token
+     * carries the server's scopes that the agent's capabilities cover. When the client has a DPoP signer
+     * ({@code LumoAgent.builder().dpop(...)}), the exchange carries a proof and the token comes back bound
+     * to the key ({@code tokenType} {@code DPoP}); present it with the {@code DPoP} scheme and a proof.
+     */
+    public McpToken tokenDetailed(String serverId, String subjectToken, java.util.List<String> scopes) {
         requireResourceUri(serverId);
         String token = subjectToken;
         if (token == null || token.isBlank()) {
             token = http.bearerToken().orElseThrow(() -> new LumoAuthConfigException(
                 "MCP token exchange needs a subject token - authenticate first, or pass one explicitly"));
         }
-        TokenResponse response = auth.tokenExchange(TokenExchangeRequest.of(token).resource(serverId).audience(serverId));
+        TokenResponse response = auth.tokenExchange(TokenExchangeRequest.of(token).resource(serverId).audience(serverId)
+            .scopes(scopes));
         return new McpToken(response.accessToken(), response.tokenType(), response.expiresIn(), response.scope());
     }
 

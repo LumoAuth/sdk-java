@@ -20,4 +20,12 @@ public interface TokenSource {
 
     /** A valid access token, authenticating or refreshing as needed. */
     String accessToken();
+
+    /**
+     * The DPoP signer that the token is bound to, or null for a bearer token. Helpers that call with the
+     * token (JIT, delegation) then present it with the {@code DPoP} scheme and a proof.
+     */
+    default io.lumoauth.jose.DpopProofSigner dpop() {
+        return null;
+    }
 }

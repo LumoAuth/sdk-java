@@ -13,7 +13,7 @@
     <packaging>jar</packaging>
 
     <name>LumoAuth Java SDK</name>
-    <description>Authentication, authorization (RBAC / ReBAC / ABAC), agent identity, AAuth RFC 9421 signing and Just-in-Time permissions for LumoAuth. Depends only on the JDK and Jackson.</description>
+    <description>Authentication, authorization (RBAC / ReBAC / ABAC), agent identity, AAuth RFC 9421 signing and Just-in-Time permissions for LumoAuth. Depends only on the JDK and Jackson (the MCP Java SDK is an optional dependency).</description>
     <url>https://github.com/lumoauth/sdk-java</url>
 
     <properties>
@@ -24,6 +24,18 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <!--
+          Optional: only io.lumoauth.mcp.LumoAuthMcpTransport uses it, and only an application that
+          uses the official MCP Java SDK loads that class. It brings the SDK's own dependencies
+          (Reactor, SLF4J); the rest of this jar still needs only the JDK and Jackson.
+        -->
+        <dependency>
+            <groupId>io.modelcontextprotocol.sdk</groupId>
+            <artifactId>mcp-core</artifactId>
+            <version>${mcp-sdk.version}</version>
+            <optional>true</optional>
         </dependency>
 
         <dependency>

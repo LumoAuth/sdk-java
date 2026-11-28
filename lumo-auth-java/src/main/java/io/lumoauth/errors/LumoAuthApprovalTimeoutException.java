@@ -15,6 +15,17 @@ public class LumoAuthApprovalTimeoutException extends LumoAuthException {
         this.approval = approval;
     }
 
+    /**
+     * A refusal or an expiry that has no push approval behind it: the device flow
+     * ({@code access_denied} / {@code expired_token} or the poll deadline) and CIBA. {@link #approval()} is
+     * null; the cause is LumoAuth's answer, when there was one.
+     */
+    public LumoAuthApprovalTimeoutException(String message, Throwable cause) {
+        super(ErrorCodes.APPROVAL_TIMEOUT, message, cause);
+        this.approval = null;
+    }
+
+    /** The final payload of a push approval; null for the device flow and CIBA. */
     public ApprovalResult approval() {
         return approval;
     }

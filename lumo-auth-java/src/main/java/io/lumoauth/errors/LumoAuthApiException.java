@@ -28,14 +28,31 @@ public class LumoAuthApiException extends LumoAuthException {
         this.body = body;
     }
 
+    /** OAuth error code (RFC 6749 §5.2): the client failed to authenticate (401; earlier releases 400). */
+    public static final String INVALID_CLIENT = "invalid_client";
+    /** OAuth error code (RFC 6749 §5.2): the client may not use this grant or endpoint (400; earlier 403). */
+    public static final String UNAUTHORIZED_CLIENT = "unauthorized_client";
+    /** OAuth error code: the resource owner or the server refused the request (400; earlier 403). */
+    public static final String ACCESS_DENIED = "access_denied";
+
     /**
      * Builds the subclass matching the status (401, 403, 404, 429) or a plain API exception. A body code
-     * that names a more specific error wins over the status: {@code budget_exceeded} gives a
-     * {@link LumoAuthBudgetExceededException}, which is a {@link LumoAuthRateLimitException}.
+     * of the contract's {@code body_code_map} wins over the status, whatever the status:
+     * {@code budget_exceeded} gives a {@link LumoAuthBudgetExceededException} (a
+     * {@link LumoAuthRateLimitException}), {@code invalid_client} a {@link LumoAuthAuthenticationException},
+     * {@code unauthorized_client} and {@code access_denied} a {@link LumoAuthPermissionDeniedException}.
+     * So a catch keeps working when the server moves a status. The device and CIBA polling loops turn
+     * {@code access_denied} into {@link LumoAuthApprovalDeniedException} instead.
      */
     public static LumoAuthApiException of(int statusCode, String code, String message, Object body, Duration retryAfter) {
         if (LumoAuthBudgetExceededException.BODY_CODE.equals(code)) {
             return new LumoAuthBudgetExceededException(statusCode, code, message, body, retryAfter);
+        }
+        if (INVALID_CLIENT.equals(code)) {
+            return new LumoAuthAuthenticationException(statusCode, code, message, body);
+        }
+        if (UNAUTHORIZED_CLIENT.equals(code) || ACCESS_DENIED.equals(code)) {
+            return new LumoAuthPermissionDeniedException(statusCode, code, message, body);
         }
         return switch (statusCode) {
             case 401 -> new LumoAuthAuthenticationException(statusCode, code, message, body);

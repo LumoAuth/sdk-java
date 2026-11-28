@@ -59,6 +59,7 @@ public class LumoAuthorization {
 
     private final LumoAuth lumo;
     private final UserAccessTokenResolver userTokens;
+    private final io.lumoauth.jose.DpopProofSigner sessionDpop;
     private final AtomicBoolean warnedNoUserToken = new AtomicBoolean();
 
     public LumoAuthorization(LumoAuth lumo) {
@@ -67,8 +68,17 @@ public class LumoAuthorization {
 
     /** @param userTokens finds the user's access token for ABAC checks after an OIDC browser login */
     public LumoAuthorization(LumoAuth lumo, UserAccessTokenResolver userTokens) {
+        this(lumo, userTokens, null);
+    }
+
+    /**
+     * @param sessionDpop the DPoP key that the browser sign-in binds its tokens to ({@code lumoauth.login.dpop});
+     *                    a check with the session's token then presents it as {@code DPoP} with a proof
+     */
+    public LumoAuthorization(LumoAuth lumo, UserAccessTokenResolver userTokens, io.lumoauth.jose.DpopProofSigner sessionDpop) {
         this.lumo = lumo;
         this.userTokens = userTokens == null ? UserAccessTokenResolver.NONE : userTokens;
+        this.sessionDpop = sessionDpop;
     }
 
     /** Whether the current principal holds a permission. */
@@ -114,7 +124,9 @@ public class LumoAuthorization {
     public boolean abac(String resourceType, String action, String resourceId) {
         Authentication authentication = currentAuthentication();
         Optional<String> token = bearerToken(authentication);
+        boolean sessionToken = false;
         if (token.isEmpty()) {
+            sessionToken = true;
             try {
                 token = userTokens.resolve(authentication);
             } catch (RuntimeException e) {
@@ -133,8 +145,9 @@ public class LumoAuthorization {
             return false;
         }
         String userToken = token.get();
+        LumoAuth client = sessionToken ? sessionClient(userToken) : userClient(userToken);
         return refusalsAsDecisions("ABAC " + action + " on " + resourceType, true,
-            () -> userClient(userToken).abac().isAllowed(AbacCheck.of(resourceType, action, resourceId)));
+            () -> client.abac().isAllowed(AbacCheck.of(resourceType, action, resourceId)));
     }
 
     /**
@@ -202,6 +215,20 @@ public class LumoAuthorization {
             throw new AuthenticationCredentialsNotFoundException("no authenticated principal for the LumoAuth check");
         }
         return authentication;
+    }
+
+    /** A client for the token of the browser session: DPoP-bound when the sign-in binds its tokens. */
+    private LumoAuth sessionClient(String token) {
+        return sessionDpop == null ? userClient(token) : LumoAuth.builder()
+            .baseUrl(lumo.baseUrl())
+            .customDomain(lumo.customDomain().orElse(null))
+            .orgId(lumo.orgId().orElse(null))
+            .apiKey(null)
+            .accessToken(token)
+            .dpop(sessionDpop)
+            .httpClient(lumo.transport().httpClient())
+            .timeout(lumo.transport().timeout())
+            .build();
     }
 
     /** A client that sends only the user's token as {@code Authorization: Bearer}, never the API key. */

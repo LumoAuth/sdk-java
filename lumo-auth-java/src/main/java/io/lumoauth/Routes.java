@@ -44,7 +44,10 @@ public final class Routes {
     public static final String ABAC_SET_USER_ATTRIBUTE = "abac.setUserAttribute";
     // ── agents: Agent identity: Ask API, self-info, registration
     public static final String AGENTS_ASK = "agents.ask";
+    public static final String AGENTS_ATTEST = "agents.attest";
     public static final String AGENTS_AUTHORIZE_MCP_TOOL = "agents.authorizeMcpTool";
+    public static final String AGENTS_GET_CONNECTION_TOKEN = "agents.getConnectionToken";
+    public static final String AGENTS_LIST_CONNECTIONS = "agents.listConnections";
     public static final String AGENTS_ME = "agents.me";
     public static final String AGENTS_REGISTER = "agents.register";
     public static final String AGENTS_REPORT_USAGE = "agents.reportUsage";
@@ -53,8 +56,14 @@ public final class Routes {
     public static final String APPROVALS_STATUS = "approvals.status";
     // ── auth: OAuth 2.1 / OIDC token-endpoint flows and userinfo
     public static final String OAUTH_AUTHORIZE = "oauth.authorize";
+    public static final String OAUTH_BACKCHANNEL_AUTHORIZE = "oauth.backchannelAuthorize";
+    public static final String OAUTH_DEVICE_AUTHORIZATION = "oauth.deviceAuthorization";
+    public static final String OAUTH_GET_CLIENT_CONFIGURATION = "oauth.getClientConfiguration";
+    public static final String OAUTH_INTROSPECT = "oauth.introspect";
     public static final String OAUTH_LOGIN_JSON = "oauth.loginJson";
     public static final String OAUTH_LOGOUT = "oauth.logout";
+    public static final String OAUTH_PAR = "oauth.par";
+    public static final String OAUTH_REGISTER_CLIENT = "oauth.registerClient";
     public static final String OAUTH_REVOKE = "oauth.revoke";
     public static final String OAUTH_TOKEN = "oauth.token";
     public static final String OAUTH_USERINFO = "oauth.userinfo";
@@ -101,15 +110,24 @@ public final class Routes {
         Map.entry("abac.setResourceAttribute", new Route("PUT", "/orgs/{orgId}/api/v1/abac/resources/{resourceType}/{resourceId}/attributes/{attributeSlug}")),
         Map.entry("abac.setUserAttribute", new Route("PUT", "/orgs/{orgId}/api/v1/abac/users/{userId}/attributes/{attributeSlug}")),
         Map.entry("agents.ask", new Route("POST", "/orgs/{orgId}/api/v1/agents/ask")),
+        Map.entry("agents.attest", new Route("POST", "/orgs/{orgId}/api/v1/agents/{agentId}/attest")),
         Map.entry("agents.authorizeMcpTool", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/mcp/authorize")),
+        Map.entry("agents.getConnectionToken", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/connections/{connectionId}/token")),
+        Map.entry("agents.listConnections", new Route("GET", "/orgs/{orgId}/api/v1/agents/me/connections")),
         Map.entry("agents.me", new Route("GET", "/orgs/{orgId}/api/v1/agents/me")),
         Map.entry("agents.register", new Route("POST", "/orgs/{orgId}/api/v1/agents/register")),
         Map.entry("agents.reportUsage", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/usage")),
         Map.entry("approvals.create", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals")),
         Map.entry("approvals.status", new Route("GET", "/orgs/{orgId}/api/v1/agents/me/approvals/{token}/status")),
         Map.entry("oauth.authorize", new Route("GET", "/orgs/{orgId}/api/v1/oauth/authorize")),
+        Map.entry("oauth.backchannelAuthorize", new Route("POST", "/orgs/{orgId}/api/v1/oauth/bc-authorize")),
+        Map.entry("oauth.deviceAuthorization", new Route("POST", "/orgs/{orgId}/api/v1/oauth/device_authorization")),
+        Map.entry("oauth.getClientConfiguration", new Route("GET", "/orgs/{orgId}/api/v1/connect/register/{clientId}")),
+        Map.entry("oauth.introspect", new Route("POST", "/orgs/{orgId}/api/v1/oauth/introspect")),
         Map.entry("oauth.loginJson", new Route("POST", "/orgs/{orgId}/api/v1/oauth/login/json")),
         Map.entry("oauth.logout", new Route("GET", "/orgs/{orgId}/api/v1/oauth/logout")),
+        Map.entry("oauth.par", new Route("POST", "/orgs/{orgId}/api/v1/oauth/par")),
+        Map.entry("oauth.registerClient", new Route("POST", "/orgs/{orgId}/api/v1/connect/register")),
         Map.entry("oauth.revoke", new Route("POST", "/orgs/{orgId}/api/v1/oauth/revoke")),
         Map.entry("oauth.token", new Route("POST", "/orgs/{orgId}/api/v1/oauth/token")),
         Map.entry("oauth.userinfo", new Route("GET", "/orgs/{orgId}/api/v1/oauth/userinfo")),

@@ -28,7 +28,7 @@ class RoutesTest {
 
     @Test
     void registryIsSortedAndComplete() {
-        assertThat(Routes.names()).hasSize(47).containsExactlyElementsOf(new java.util.TreeSet<>(Routes.names()));
+        assertThat(Routes.names()).hasSize(56).containsExactlyElementsOf(new java.util.TreeSet<>(Routes.names()));
         assertThat(Routes.get(Routes.PERMISSIONS_CHECK)).isEqualTo(new Routes.Route("POST", "/api/v1/authz/check"));
     }
 }

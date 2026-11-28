@@ -108,6 +108,7 @@ public final class JitContext implements AutoCloseable {
             .orgId(source.orgId())
             .apiKey(null)
             .tokenProvider(this::bearer)
+            .dpop(source.dpop())
             .build();
     }
 
