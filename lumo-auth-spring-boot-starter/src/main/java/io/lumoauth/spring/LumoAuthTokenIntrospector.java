@@ -22,9 +22,13 @@ import java.util.Map;
  * endpoint, for Spring Security's resource-server support
  * ({@code oauth2ResourceServer().opaqueToken()}). The principal's name is the
  * {@code sub} claim, its attributes are every userinfo claim, and its
- * authorities are {@code ROLE_<role>} for each role, {@code CAPABILITY_<slug>}
- * for each agent capability and, when enabled, {@code PERMISSION_<slug>} for
- * each granted permission.
+ * authorities are {@code ROLE_<slug>} for each role of the user (see
+ * {@link LumoAuthRoles}: {@code ROLE_account-manager} for the role
+ * {@code account-manager}, plus {@code ROLE_USER} and, for a portal
+ * administrator, {@code ROLE_TENANT_ADMIN}), {@code CAPABILITY_<slug>} for each
+ * agent capability and, when enabled, {@code PERMISSION_<slug>} for each
+ * granted permission. LumoAuth sends roles only to an application that turns
+ * on <b>User roles</b> in its JWT claims.
  */
 public class LumoAuthTokenIntrospector implements OpaqueTokenIntrospector {
 
@@ -53,8 +57,8 @@ public class LumoAuthTokenIntrospector implements OpaqueTokenIntrospector {
             throw new BadOpaqueTokenException("userinfo has no sub claim");
         }
         List<GrantedAuthority> authorities = new ArrayList<>();
-        for (String role : info.roles()) {
-            authorities.add(new SimpleGrantedAuthority(settings.getRoleAuthorityPrefix() + role));
+        for (String role : LumoAuthRoles.toAuthorities(info.roles(), settings.getRoleAuthorityPrefix())) {
+            authorities.add(new SimpleGrantedAuthority(role));
         }
         for (String capability : info.capabilities()) {
             authorities.add(new SimpleGrantedAuthority(settings.getCapabilityAuthorityPrefix() + capability));

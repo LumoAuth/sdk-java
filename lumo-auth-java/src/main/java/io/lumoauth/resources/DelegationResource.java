@@ -25,8 +25,11 @@ import java.util.Optional;
  */
 public final class DelegationResource {
 
-    /** The deepest delegation chain LumoAuth will issue tokens for (user → agent → sub-agent). */
-    public static final int MAX_DELEGATION_DEPTH = 3;
+    /**
+     * The most actors that a delegated token may carry: LumoAuth refuses an exchange whose {@code act} chain would
+     * nest more deeply (400 {@code invalid_request}, "Delegation chain too deep").
+     */
+    public static final int MAX_DELEGATION_DEPTH = 5;
 
     private final AuthResource auth;
 

@@ -1,12 +1,15 @@
 package io.lumoauth.spring;
 
 import io.lumoauth.LumoAuth;
+import io.lumoauth.errors.LumoAuthAuthenticationException;
+import io.lumoauth.errors.LumoAuthPermissionDeniedException;
 import io.lumoauth.model.AbacCheck;
 import io.lumoauth.model.CheckOptions;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
+import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.core.OAuth2Token;
@@ -15,6 +18,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /**
  * Authorization checks for the current Spring Security principal, registered
@@ -40,6 +45,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * bearer request, that is the incoming token. For an OIDC browser login, it is the access token of
  * the login's {@code OAuth2AuthorizedClient}, found by the {@link UserAccessTokenResolver}. When no
  * user token is available, the check is denied ({@code false}) and the reason is logged.
+ *
+ * <p>When LumoAuth refuses a check, the answer is a decision, never an error page: a refused caller's
+ * token gives 401, a refused application credential or a 403 of LumoAuth denies the check (403). See
+ * {@link #refusalsAsDecisions}.
  */
 public class LumoAuthorization {
 
@@ -64,26 +73,25 @@ public class LumoAuthorization {
 
     /** Whether the current principal holds a permission. */
     public boolean can(String permission) {
-        Principal p = principal();
-        return p.client().permissions().check(permission, p.options());
+        return decide("permission " + permission, p -> p.client().permissions().check(permission, p.options()));
     }
 
     /** Whether the current principal holds every permission. */
     public boolean canAll(String... permissions) {
-        Principal p = principal();
-        return p.client().permissions().checkAll(Arrays.asList(permissions), p.options());
+        return decide("permissions " + String.join(", ", permissions),
+            p -> p.client().permissions().checkAll(Arrays.asList(permissions), p.options()));
     }
 
     /** Whether the current principal holds at least one permission. */
     public boolean canAny(String... permissions) {
-        Principal p = principal();
-        return p.client().permissions().checkAny(Arrays.asList(permissions), p.options());
+        return decide("permissions " + String.join(", ", permissions),
+            p -> p.client().permissions().checkAny(Arrays.asList(permissions), p.options()));
     }
 
     /** Whether {@code user:<principal>} has a relation to an object ("document:123"). */
     public boolean relation(String object, String relation) {
-        Principal p = principal();
-        return p.client().zanzibar().check(object, relation, "user:" + p.name());
+        return decide("relation " + relation + " on " + object,
+            p -> p.client().zanzibar().check(object, relation, "user:" + p.name()));
     }
 
     public boolean isViewer(String object) {
@@ -124,7 +132,45 @@ public class LumoAuthorization {
             }
             return false;
         }
-        return userClient(token.get()).abac().isAllowed(AbacCheck.of(resourceType, action, resourceId));
+        String userToken = token.get();
+        return refusalsAsDecisions("ABAC " + action + " on " + resourceType, true,
+            () -> userClient(userToken).abac().isAllowed(AbacCheck.of(resourceType, action, resourceId)));
+    }
+
+    /**
+     * Runs one check for the current principal and turns LumoAuth's refusal of the check into a Spring
+     * Security decision, as the ASP.NET Core integration does; see {@link #refusalsAsDecisions}.
+     */
+    private boolean decide(String what, Predicate<Principal> check) {
+        Authentication authentication = currentAuthentication();
+        Principal p = principal(authentication);
+        return refusalsAsDecisions(what, bearerToken(authentication).isPresent(), () -> check.test(p));
+    }
+
+    /**
+     * LumoAuth's 401 for a check made with the caller's own access token means that this token cannot be
+     * used here (expired, revoked, or bound to another API): it becomes an
+     * {@link InsufficientAuthenticationException}, which Spring Security answers with 401 and a
+     * {@code WWW-Authenticate: Bearer} challenge for a bearer request, or a new sign-in for a browser. A 401
+     * for a check made with the application's API key, and any 403, refuse the check itself: the check is
+     * denied ({@code false}, so 403) and the reason is logged. Outages and other errors are not decisions
+     * and are thrown as they are.
+     */
+    private static boolean refusalsAsDecisions(String what, boolean callersToken, BooleanSupplier check) {
+        try {
+            return check.getAsBoolean();
+        } catch (LumoAuthAuthenticationException e) {
+            if (callersToken) {
+                log.debug("LumoAuth refused the caller's access token for the " + what + " check: " + e.getMessage());
+                throw new InsufficientAuthenticationException("LumoAuth refused the access token for the " + what + " check", e);
+            }
+            log.warn("LumoAuth refused the application's credential for the " + what + " check; access denied: " + e.getMessage());
+            return false;
+        } catch (LumoAuthPermissionDeniedException e) {
+            log.warn("LumoAuth refused the " + what + " check; access denied: " + e.getMessage()
+                + (e.requiredScopes().isEmpty() ? "" : " (required scopes: " + String.join(" ", e.requiredScopes()) + ")"));
+            return false;
+        }
     }
 
     /** {@link #can} / {@link #canAll} / {@link #canAny} for a {@link RequirePermission} declaration. */
@@ -141,7 +187,10 @@ public class LumoAuthorization {
 
     /** The current authenticated principal, or an exception when there is none. */
     public Principal principal() {
-        Authentication authentication = currentAuthentication();
+        return principal(currentAuthentication());
+    }
+
+    private Principal principal(Authentication authentication) {
         Optional<String> bearer = bearerToken(authentication);
         LumoAuth client = bearer.map(this::userClient).orElse(lumo);
         return new Principal(authentication.getName(), client, bearer.isEmpty() ? subjectOptions(authentication.getName()) : CheckOptions.NONE);

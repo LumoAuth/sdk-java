@@ -11,13 +11,13 @@ package io.lumoauth.errors;
  * │   ├── LumoAuthPermissionDeniedException  403
  * │   ├── LumoAuthNotFoundException          404
  * │   └── LumoAuthRateLimitException         429 (carries Retry-After)
+ * │       └── LumoAuthBudgetExceededException    the agent's budget is spent (429 budget_exceeded, or checkBudget())
  * ├── LumoAuthValidationException        bad input, or a response shape the SDK cannot use
  * ├── LumoAuthConfigException            missing or invalid configuration
  * ├── LumoAuthNetworkException           transport failure (DNS, TLS, timeout, interrupt)
  * ├── LumoAuthApprovalDeniedException    a human declined the action
  * ├── LumoAuthApprovalTimeoutException   nobody responded in time
- * ├── LumoAuthApprovalNotDeliveredException  the approval prompt reached no device
- * └── LumoAuthBudgetExceededException    the agent's budget is spent
+ * └── LumoAuthApprovalNotDeliveredException  the approval prompt reached no device
  * }</pre>
  *
  * {@link #code()} is the stable code shared with the other SDKs ({@link ErrorCodes}).

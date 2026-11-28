@@ -330,7 +330,8 @@ class CustomDomainTest {
         }
 
         // Delegation: the consent URL and the exchange.
-        DelegationChain chain = new DelegationChain(agent, "https://agent.example.com/cb");
+        DelegationChain chain = new DelegationChain(agent,
+            io.lumoauth.model.ConsentApplication.publicApplication("app-client", "https://app.example.com/cb"));
         assertThat(chain.consentUrl("s1", List.of("documents:read"))).startsWith(domain + "/api/v1/oauth/authorize?");
         chain.setUserToken("s1", "USER");
         assertThat(chain.exchange("s1")).isEqualTo("AGENT");

@@ -63,6 +63,78 @@ class LumoAuthSecurityAutoConfigurationTest {
     }
 
     @Test
+    void lumoAuthRoleIdentifiersBecomeOneRoleAuthorityEach() {
+        // UserInfo of a client with the JWT claim "User roles": the documented role identifiers.
+        server.on("/orgs/acme/api/v1/oauth/userinfo", Reply.json(Map.of("sub", "u1",
+            "roles", List.of("ROLE_USER", "ROLE_TENANT_ROLE_ACCOUNT-MANAGER", "ROLE_TENANT_ADMIN", "ROLE_TENANT_ROLE_EDITOR",
+                "ROLE_TENANT_ROLE_EDITOR"))));
+        runner.run(context -> {
+            OAuth2AuthenticatedPrincipal principal = context.getBean(OpaqueTokenIntrospector.class).introspect("TOKEN");
+            assertThat(principal.getAuthorities()).extracting(Object::toString)
+                .containsExactly("ROLE_USER", "ROLE_account-manager", "ROLE_TENANT_ADMIN", "ROLE_editor");
+            org.springframework.security.authentication.TestingAuthenticationToken authentication =
+                new org.springframework.security.authentication.TestingAuthenticationToken(principal, null,
+                    List.copyOf(principal.getAuthorities()));
+            assertThat(org.springframework.security.authorization.AuthorityAuthorizationManager
+                .<Object>hasRole("account-manager").authorize(() -> authentication, new Object()).isGranted()).isTrue();
+            assertThat(org.springframework.security.authorization.AuthorityAuthorizationManager
+                .<Object>hasRole("TENANT_ROLE_ACCOUNT-MANAGER").authorize(() -> authentication, new Object()).isGranted()).isFalse();
+        });
+        runner.withPropertyValues("lumoauth.security.role-authority-prefix=GROUP_").run(context ->
+            assertThat(context.getBean(OpaqueTokenIntrospector.class).introspect("TOKEN").getAuthorities())
+                .extracting(Object::toString).containsExactly("GROUP_USER", "GROUP_account-manager", "GROUP_TENANT_ADMIN", "GROUP_editor"));
+    }
+
+    @Test
+    void refusedChecksBecomeSpringSecurityDecisions() {
+        server.on("/orgs/acme/api/v1/oauth/userinfo", Reply.json(Map.of("sub", "u1")));
+        runner.run(context -> {
+            LumoAuthorization lumo = context.getBean(LumoAuthorization.class);
+            OAuth2AuthenticatedPrincipal principal = context.getBean(OpaqueTokenIntrospector.class).introspect("TOKEN");
+            OAuth2AccessToken token = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "TOKEN", Instant.now(), Instant.now().plusSeconds(60));
+
+            // Under the caller's bearer token: LumoAuth's 401 means that token cannot be used, so the caller authenticates again.
+            SecurityContextHolder.getContext().setAuthentication(new BearerTokenAuthentication(principal, token, List.of()));
+            server.on("/api/v1/authz/check", Reply.json(401, Map.of("error", "invalid_token")));
+            assertThatThrownBy(() -> lumo.can("doc.edit"))
+                .isInstanceOf(org.springframework.security.authentication.InsufficientAuthenticationException.class);
+            server.on("/api/v1/authz/zanzibar/check", Reply.json(401, Map.of("error", "invalid_token")));
+            assertThatThrownBy(() -> lumo.isViewer("document:1"))
+                .isInstanceOf(org.springframework.security.authentication.InsufficientAuthenticationException.class);
+            // A refusal of the check itself is a denial.
+            server.on("/api/v1/authz/check", Reply.json(403, Map.of("error", "forbidden")));
+            assertThat(lumo.can("doc.edit")).isFalse();
+            server.on("/api/v1/authz/check-any", Reply.json(403, Map.of("error", "forbidden")));
+            assertThat(lumo.satisfies(List.of("a", "b"), RequirePermission.Mode.ANY)).isFalse();
+
+            // Under the application's API key (a browser session): LumoAuth's 401 or 403 is the app's own
+            // credential, so the check is denied instead of sending the person to sign in again.
+            SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("u1", null, "ROLE_USER"));
+            server.on("/api/v1/authz/check", Reply.json(401, Map.of("error", "invalid_api_key")));
+            assertThat(lumo.can("doc.edit")).isFalse();
+            server.on("/api/v1/authz/check", Reply.json(403, Map.of("error", "forbidden")));
+            assertThat(lumo.can("doc.edit")).isFalse();
+            // Outages are not decisions: they still surface as errors.
+            server.on("/api/v1/authz/check", Reply.json(500, Map.of()));
+            assertThatThrownBy(() -> lumo.can("doc.edit")).isInstanceOf(io.lumoauth.errors.LumoAuthApiException.class);
+        });
+    }
+
+    @Test
+    void roleMappingRules() {
+        assertThat(LumoAuthRoles.toAuthority("ROLE_TENANT_ROLE_BILLING-VIEWER", "ROLE_")).isEqualTo("ROLE_billing-viewer");
+        assertThat(LumoAuthRoles.toAuthority("ROLE_TENANT_ROLE_TENANT_ADMIN", "ROLE_")).isEqualTo("ROLE_tenant_admin");
+        assertThat(LumoAuthRoles.toAuthority("ROLE_USER", "ROLE_")).isEqualTo("ROLE_USER");
+        assertThat(LumoAuthRoles.toAuthority("editor", "ROLE_")).isEqualTo("ROLE_editor");
+        assertThat(LumoAuthRoles.toAuthority("ROLE_TENANT_ROLE_EDITOR", "")).isEqualTo("editor");
+        assertThat(LumoAuthRoles.toAuthority("ROLE_TENANT_ROLE_", "ROLE_")).isNull();
+        assertThat(LumoAuthRoles.toAuthority(" ", "ROLE_")).isNull();
+        assertThat(LumoAuthRoles.toAuthority(null, "ROLE_")).isNull();
+        assertThat(LumoAuthRoles.slug("ROLE_TENANT_ROLE_ACCOUNT-MANAGER")).contains("account-manager");
+        assertThat(LumoAuthRoles.slug("ROLE_USER")).isEmpty();
+    }
+
+    @Test
     void permissionsCanBecomeAuthorities() {
         server.on("/orgs/acme/api/v1/oauth/userinfo", Reply.json(Map.of("sub", "u1")));
         server.on("/api/v1/authz/permissions", Reply.json(Map.of("permissions", List.of(Map.of("slug", "doc.edit")))));

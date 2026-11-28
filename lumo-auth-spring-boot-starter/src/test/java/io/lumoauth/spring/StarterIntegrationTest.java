@@ -17,6 +17,7 @@ import java.util.Map;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -78,5 +79,19 @@ class StarterIntegrationTest {
         mvc.perform(get("/api/documents/1/edit").header("Authorization", "Bearer EDITOR"))
             .andExpect(status().isOk()).andExpect(content().string("edited 1"));
         mvc.perform(get("/api/documents/1/edit").header("Authorization", "Bearer VIEWER")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void aRefusedCheckIsA401OrA403AndNeverA500() throws Exception {
+        SERVER.on("/orgs/acme/api/v1/oauth/userinfo", Reply.json(Map.of("sub", "ada")));
+        // LumoAuth refuses the caller's token for the check (for example a token bound to another API):
+        // the caller's credential is the problem, so the answer is 401 with a Bearer challenge.
+        SERVER.on("/api/v1/authz/check", Reply.json(401, Map.of("error", "invalid_token", "error_description", "The token is not valid here")));
+        mvc.perform(get("/api/documents/1/edit").header("Authorization", "Bearer BOUND"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(header().string("WWW-Authenticate", org.hamcrest.Matchers.startsWith("Bearer")));
+        // LumoAuth refuses the check itself (a missing scope or permission): denied, 403.
+        SERVER.on("/api/v1/authz/check", Reply.json(403, Map.of("error", "forbidden", "message", "Insufficient scope")));
+        mvc.perform(get("/api/documents/1/edit").header("Authorization", "Bearer NARROW")).andExpect(status().isForbidden());
     }
 }

@@ -301,6 +301,16 @@ public class LumoAuthProperties {
         private List<String> permitAll = new ArrayList<>(List.of("/", "/error", "/favicon.ico"));
         /** Whether the starter contributes a default SecurityFilterChain (login + bearer tokens) when the app defines none. */
         private boolean defaultFilterChain = true;
+        /**
+         * Whether sign-out in the starter's default filter chain also ends the LumoAuth session (OpenID Connect
+         * RP-initiated logout through the end-session endpoint of the client registration).
+         */
+        private boolean rpInitiatedLogout = true;
+        /**
+         * Where LumoAuth sends the browser after it ended the session. It must be one of the application's
+         * post-logout redirect URIs in LumoAuth. {baseUrl} is the address of this app.
+         */
+        private String postLogoutRedirectUri = "{baseUrl}/";
 
         public String getClientId() {
             return clientId;
@@ -357,13 +367,32 @@ public class LumoAuthProperties {
         public void setDefaultFilterChain(boolean defaultFilterChain) {
             this.defaultFilterChain = defaultFilterChain;
         }
+
+        public boolean isRpInitiatedLogout() {
+            return rpInitiatedLogout;
+        }
+
+        public void setRpInitiatedLogout(boolean rpInitiatedLogout) {
+            this.rpInitiatedLogout = rpInitiatedLogout;
+        }
+
+        public String getPostLogoutRedirectUri() {
+            return postLogoutRedirectUri;
+        }
+
+        public void setPostLogoutRedirectUri(String postLogoutRedirectUri) {
+            this.postLogoutRedirectUri = postLogoutRedirectUri;
+        }
     }
 
     /** Spring Security integration for bearer tokens and method security. */
     public static class Security {
         /** Resolve LumoAuth bearer tokens to principals through the userinfo endpoint (OpaqueTokenIntrospector). */
         private boolean bearerTokens = true;
-        /** Authority prefix for the roles claim. */
+        /**
+         * Authority prefix for the roles claim. A role becomes the prefix followed by its slug in lower case
+         * ({@code ROLE_account-manager}); see {@link LumoAuthRoles}.
+         */
         private String roleAuthorityPrefix = "ROLE_";
         /** Authority prefix for agent capabilities. */
         private String capabilityAuthorityPrefix = "CAPABILITY_";

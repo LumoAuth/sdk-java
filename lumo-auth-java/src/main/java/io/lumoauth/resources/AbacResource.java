@@ -118,7 +118,10 @@ public final class AbacResource {
         return List.copyOf(out);
     }
 
-    /** Every ABAC attribute for the authenticated user, built-in and custom. */
+    /**
+     * Every ABAC attribute of the authenticated user, built-in and custom. The answer is returned as LumoAuth
+     * sends it: {@code user_id}, and {@code attributes}, a map of attribute values keyed by name.
+     */
     public Map<String, Object> myAttributes() {
         JsonNode node = http.callNode(Routes.ABAC_MY_ATTRIBUTES, null, null);
         return node == null ? Map.of() : Json.convert(node, MAP, "abac.myAttributes");
@@ -133,7 +136,10 @@ public final class AbacResource {
         http.callNode(Routes.ABAC_SET_USER_ATTRIBUTE, params, ApiRequest.json(valueBody(value)));
     }
 
-    /** The ABAC attributes attached to one resource. */
+    /**
+     * The ABAC attributes attached to one resource. The answer is returned as LumoAuth sends it:
+     * {@code resourceType}, {@code resourceId}, and {@code attributes}, a map of attribute values keyed by slug.
+     */
     public Map<String, Object> resourceAttributes(String resourceType, String resourceId) {
         if (isBlank(resourceType) || isBlank(resourceId)) {
             throw new LumoAuthValidationException("resourceType and resourceId are both required");

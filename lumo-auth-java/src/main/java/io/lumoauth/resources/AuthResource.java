@@ -130,6 +130,10 @@ public final class AuthResource {
      * An RFC 8693 exchange: the primitive behind delegation and MCP audience scoping. The subject must
      * still be an active principal: a deactivated or blocked user, or a suspended agent, gets
      * {@code invalid_grant}. A JIT task token is never accepted as the subject.
+     *
+     * <p>An agent that acts for a user sends its {@code actorToken}, which authenticates it. A confidential
+     * application that exchanges a token of its own also authenticates itself: set
+     * {@link TokenExchangeRequest#client(io.lumoauth.model.ClientAuthentication)}.
      */
     public TokenResponse tokenExchange(TokenExchangeRequest params) {
         if (isBlank(params.subjectToken())) {
@@ -148,7 +152,11 @@ public final class AuthResource {
         if (!params.scopes().isEmpty()) {
             form.put("scope", Models.joinScopes(params.scopes()));
         }
-        return tokenRequest(form);
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (params.client() != null) {
+            params.client().applyTo(form, headers);
+        }
+        return tokenRequest(form, headers);
     }
 
     /** Invalidates an access or refresh token. Revoking a refresh token also invalidates the tokens derived from it. */
@@ -180,7 +188,12 @@ public final class AuthResource {
     }
 
     private TokenResponse tokenRequest(Map<String, String> form) {
-        TokenResponse token = http.call(Routes.OAUTH_TOKEN, null, ApiRequest.empty().withForm(form).noAuth(), TokenResponse.class);
+        return tokenRequest(form, Map.of());
+    }
+
+    private TokenResponse tokenRequest(Map<String, String> form, Map<String, String> headers) {
+        TokenResponse token = http.call(Routes.OAUTH_TOKEN, null, ApiRequest.empty().withForm(form).headers(headers).noAuth(),
+            TokenResponse.class);
         if (token == null || isBlank(token.accessToken())) {
             throw new LumoAuthValidationException("the token endpoint returned no access_token");
         }

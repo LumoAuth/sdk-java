@@ -463,10 +463,11 @@ LumoAuth sets four environment keys itself: `ip`, `userAgent`, `requestMethod` a
 Read and set attributes:
 
 ```java
-Map<String, Object> mine = lumo.abac().myAttributes();
+Map<String, Object> mine = lumo.abac().myAttributes();                       // { user_id, attributes }
+Object department = ((Map<?, ?>) mine.get("attributes")).get("department");
 lumo.abac().setUserAttribute("user_42", "department", "finance");
 lumo.abac().setResourceAttribute("document", "doc-123", "classification", "internal");
-Map<String, Object> docAttrs = lumo.abac().resourceAttributes("document", "doc-123");
+Map<String, Object> docAttrs = lumo.abac().resourceAttributes("document", "doc-123"); // { resourceType, resourceId, attributes }
 List<AbacAttributeDefinition> defs = lumo.abac().attributeDefinitions(AttributeType.USER);
 ```
 
@@ -510,7 +511,7 @@ The `auth()` namespace calls the token endpoint and the UserInfo endpoint.
 
 ```java
 UserInfo me = lumo.auth().userinfo(userAccessToken);
-me.sub(); me.email(); me.roles();              // typed fields for the stable claims
+me.sub(); me.email(); me.roles();              // typed fields for the stable claims; roles() holds role identifiers such as ROLE_TENANT_ROLE_EDITOR
 me.claim("department");                        // Optional<Object> for any other claim
 me.raw();                                      // every field that the server sent
 
@@ -551,6 +552,7 @@ lumoauth:
     scopes: [openid, profile, email]       # add abac:read for ABAC checks; add authz:read to list permissions or read roles from agents().me()
     success-url: /dashboard                # default /
     permit-all: [/, /error, /favicon.ico, /public/**]
+    post-logout-redirect-uri: "{baseUrl}/" # where LumoAuth sends the browser after sign-out (default)
 
   agent:                                   # creates a LumoAgent bean
     client-id: ${AGENT_CLIENT_ID}
@@ -578,7 +580,9 @@ Your IDE completes and documents every key, because the starter includes configu
 | `lumoauth.aauth.issuer` | none | The AAuth issuer, when you want to set it yourself. With a custom domain the client otherwise reads it from the AAuth issuer metadata document. |
 | `lumoauth.login.registration-id` | `lumoauth` | Spring Security client registration ID |
 | `lumoauth.login.default-filter-chain` | `true` | Add the starter's `SecurityFilterChain` |
-| `lumoauth.security.role-authority-prefix` | `ROLE_` | Prefix for role authorities |
+| `lumoauth.login.rp-initiated-logout` | `true` | In the starter's `SecurityFilterChain`, sign-out also ends the LumoAuth session |
+| `lumoauth.login.post-logout-redirect-uri` | `{baseUrl}/` | Where LumoAuth sends the browser after sign-out. Register it as a post-logout redirect URI of the application. `{baseUrl}` is the address of your app |
+| `lumoauth.security.role-authority-prefix` | `ROLE_` | Prefix for role authorities: a role becomes the prefix and its slug, such as `ROLE_editor` |
 | `lumoauth.security.capability-authority-prefix` | `CAPABILITY_` | Prefix for agent capability authorities |
 | `lumoauth.security.permission-authority-prefix` | `PERMISSION_` | Prefix for permission authorities |
 
@@ -599,14 +603,24 @@ If you define your own bean of one of these types, the starter does not create i
 
 #### Protect an API with bearer tokens
 
-Add `spring-boot-starter-oauth2-resource-server`. A request with a LumoAuth access token then gets an authenticated principal. Its authorities are `ROLE_<role>` for each role and `CAPABILITY_<slug>` for each agent capability, so standard Spring Security rules work.
+Add `spring-boot-starter-oauth2-resource-server`. A request with a LumoAuth access token then gets an authenticated principal. Its authorities come from LumoAuth's UserInfo answer for the token, so standard Spring Security rules work:
+
+| Authority | When |
+|---|---|
+| `ROLE_<slug>` | For each role that the user holds, directly or through a group. The slug is the one that the portal shows, in lower case: the role `account-manager` gives `ROLE_account-manager`, which `hasRole("account-manager")` matches |
+| `ROLE_USER` | For every signed-in user |
+| `ROLE_TENANT_ADMIN` | For a user who can open the organization portal |
+| `CAPABILITY_<slug>` | For each capability of an agent |
+| `PERMISSION_<slug>` | For each permission of the user, when `lumoauth.security.permissions-as-authorities` is `true` |
+
+LumoAuth sends roles only to an application that turns on **User roles** in its JWT claims (**Applications → your application → Security → Token settings → JWT claims**). Without that setting, the principal has no role authorities. In the claim, LumoAuth names each role by an identifier, such as `ROLE_TENANT_ROLE_ACCOUNT-MANAGER`. The starter turns each identifier into one authority and never adds the prefix twice. `LumoAuthRoles.toAuthorities(...)` does the same for your own code, for example in a `GrantedAuthoritiesMapper` of a browser sign-in.
 
 ```java
 @Bean
 SecurityFilterChain api(HttpSecurity http) throws Exception {
     return http
         .authorizeHttpRequests(a -> a
-            .requestMatchers("/admin/**").hasRole("admin")
+            .requestMatchers("/admin/**").hasRole("account-manager")
             .requestMatchers("/tools/search").hasAuthority("CAPABILITY_web:search")
             .anyRequest().authenticated())
         .oauth2ResourceServer(o -> o.opaqueToken(Customizer.withDefaults()))   // the starter supplies the introspector
@@ -621,13 +635,18 @@ String me(@AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) {
 
 #### Sign users in with LumoAuth
 
-Add `spring-boot-starter-oauth2-client` and set `lumoauth.login.client-id` and `client-secret`. The starter registers LumoAuth as an OIDC provider at `/oauth2/authorization/lumoauth`. It also adds a filter chain with three rules:
+Add `spring-boot-starter-oauth2-client` and set `lumoauth.login.client-id` and `client-secret`. The starter registers LumoAuth as an OIDC provider at `/oauth2/authorization/lumoauth`. It also adds a filter chain with four rules:
 
 - anonymous browsers are sent to sign in;
 - bearer tokens are accepted on the same app;
-- the paths in `lumoauth.login.permit-all` are open to everyone.
+- the paths in `lumoauth.login.permit-all` are open to everyone;
+- sign-out at `/logout` also ends the person's LumoAuth session.
 
-To use your own rules, set `lumoauth.login.default-filter-chain=false` or define your own `SecurityFilterChain`.
+For the last rule, the starter sends the browser to LumoAuth's end-session endpoint with the ID token (`id_token_hint`) and `lumoauth.login.post-logout-redirect-uri`, which is your app's root by default. LumoAuth ends the session and sends the browser back to that address. Add the address to the application's **Post-logout redirect URIs** in the portal (**Configuration** tab, **Logout** section). Otherwise the person stays on LumoAuth's "You have been logged out" page. A session that did not start with the browser sign-in, such as a bearer token, ends only in your app. To end only the session in your app, set `lumoauth.login.rp-initiated-logout=false`.
+
+The starter's sign-out handler is a default. A logout success handler that you set yourself, for example in a `Customizer<HttpSecurity>` bean, is used instead. A `logoutSuccessUrl(...)` alone does not replace it: to come back to another page, set `lumoauth.login.post-logout-redirect-uri` to it.
+
+To use your own rules, set `lumoauth.login.default-filter-chain=false` or define your own `SecurityFilterChain`. In your own chain, add `OidcClientInitiatedLogoutSuccessHandler` to `logout()` to end the LumoAuth session too.
 
 ```java
 @GetMapping("/dashboard")
@@ -658,7 +677,16 @@ public void delete(String id) { … }
 
 Which credential the checks use depends on how the user signed in:
 - **Bearer token** (`oauth2ResourceServer`): the checks run under the user's own token. They need no API key and no extra scope.
-- **OIDC browser login** (`lumoauth.login.*`): the checks run with the application's API key and name the signed-in user as the subject. The principal name is the `sub` claim, which is the LumoAuth user id; an `agent_<id>` sub becomes an agent subject. That API key needs the `authz:check` scope. Without it, every check fails with `LumoAuthPermissionDeniedException`.
+- **OIDC browser login** (`lumoauth.login.*`): the checks run with the application's API key and name the signed-in user as the subject. The principal name is the `sub` claim, which is the LumoAuth user id; an `agent_<id>` sub becomes an agent subject. That API key needs the `authz:check` scope. Without it, every check is denied (403) and the reason is logged as a warning.
+
+When LumoAuth refuses a check, the request gets a decision, never a 500:
+
+| LumoAuth answers the check with | The request gets |
+|---|---|
+| 401, for the caller's own bearer token (expired, revoked, or bound to another API with `resource`) | 401 with a `WWW-Authenticate: Bearer` challenge; a browser is sent to sign in again |
+| 401 for the application's API key, or 403 (a missing scope or permission) | 403: the check is denied, and the reason is logged as a warning |
+
+An outage of LumoAuth, or another error, is not a decision: the exception reaches your error handling.
 
 ABAC checks (`@lumo.abac` and the three-argument `hasPermission`) work in another way. LumoAuth refuses the API key on the ABAC routes, so an ABAC check always sends the user's own access token as `Authorization: Bearer`. For a bearer request, the starter uses the incoming token. After an OIDC login, it uses the access token that Spring Security stored for the login (the `OAuth2AuthorizedClient`), and it refreshes that token when it has expired. The token needs the `abac:read` scope, so add it to the login scopes:
 
@@ -692,13 +720,17 @@ boolean canSearch = agent.hasCapability("web:search");
 
 AgentAskResult verdict = agent.ask("files:delete", Map.of("path", "/finance/q4.xlsx"));
 verdict.allowed(); verdict.reason(); verdict.auditId();
+verdict.decidedBy();                                  // "capability", "pdp" or "deny_override"
 
 // LumoAuth does not see your model calls: report their tokens and cost so that
 // token and cost limits apply. The returned budget also refreshes checkBudget().
 agent.reportUsage(response.usage().totalTokens(), 0.0042);
 
 AgentBudget budget = agent.budget();
-budget.tokensUsedToday(); budget.maxTokensPerDay(); budget.exhausted();
+budget.maxApiCallsPerHour(); budget.apiCallsThisHour();   // every limit that is set (null when not) and its usage
+budget.maxTokensPerDay(); budget.tokensUsedToday();
+budget.maxCostPerMonthUsd(); budget.costThisMonthUsd();
+budget.exhausted();                                   // the server's verdict: any limit reached
 
 String bearer = agent.accessToken();                   // for calls that you make yourself
 ```
@@ -711,6 +743,8 @@ Two guard methods throw when their condition fails:
 agent.requireCapability("email:send");        // LumoAuthPermissionDeniedException
 agent.checkBudget();                          // LumoAuthBudgetExceededException
 ```
+
+When the budget is spent, LumoAuth refuses every metered call of the agent (Ask, token, JIT, attestation) with 429 and the body code `budget_exceeded`. The SDK throws `LumoAuthBudgetExceededException` for it. It is a `LumoAuthRateLimitException`, so `retryAfter()` says when the spent window starts again, and code that catches the rate-limit error keeps working.
 
 `hasCapability` and `requireCapability` match names the way the server does. A capability is one of the agent's scope values, written `<resource>:<action>`; LumoAuth refuses the dot form (`web.search`) when you register a capability or request a scope. The match ignores ASCII case and reads a `.` as `:` only when it compares, so a dotted permission slug such as `web.search` matches the held `web:search`. A `-` is part of a name: `web-search` is a different capability. A held wildcard such as `web:*` covers `web:search`, but not `web` itself. `Capabilities.normalize`, `Capabilities.covers` and `Capabilities.anyCovers` expose the same rules.
 
@@ -784,12 +818,16 @@ The lower-level `jit()` namespace offers the same steps one by one: `createTask`
 
 `DelegationChain` builds a chain of agency over RFC 8693 token exchange. The user consents once. The agent then holds a token that names the agent and the user. It can also give a narrower token to a sub-agent.
 
+An agent never starts a sign-in. The person signs in to an application of your organization and consents there. The application redeems the code and holds the person's tokens, and the agent exchanges the person's access token. So the chain needs the application: its client ID, one of its registered redirect URIs, and its secret when it is confidential. The application must allow the scopes that you ask for, and the agent must hold them as capabilities. The agent needs **May act on behalf of users**.
+
 ```java
-DelegationChain chain = new DelegationChain(agent, "https://agent.example.com/callback");
+DelegationChain chain = new DelegationChain(agent,
+    ConsentApplication.confidentialApplication(appClientId, "https://app.example.com/callback", appClientSecret));
+    // or ConsentApplication.publicApplication(appClientId, redirectUri) for a public application
 
 String consentUrl = chain.consentUrl("session-1", List.of("documents:read"));
-// Send the user to consentUrl. Your callback receives ?code=…
-chain.handleConsentCallback("session-1", code);
+// Send the person to consentUrl. Your callback receives ?code=…&state=…
+chain.handleConsentCallback("session-1", code, state);
 
 Map<String, Object> docs = chain.request("session-1", "GET", "/orgs/acme-corp/api/v1/documents", null, Map.class);
 String childToken = chain.delegateToSubAgent("session-1", summariserToken, "documents:read");
@@ -798,7 +836,16 @@ List<String> actors = chain.actorChain(childToken);   // ["agent:summariser", "a
 chain.revoke("session-1");
 ```
 
-A chain can be at most 3 agents deep.
+`consentUrl` asks for `openid`, your scopes and `offline_access` (`withoutOfflineAccess()` leaves it out), with PKCE (S256) and a random `state`. `handleConsentCallback` checks the `state`, and the application redeems the code with the PKCE verifier. With the refresh token from `offline_access`, the application renews the person's token when it expires, and `revoke` revokes it at LumoAuth as the application. That ends the whole grant, including every delegated token that the agent got from it. Without an application, or for a token that you registered with `setUserToken`, `revoke` only forgets the local state: the tokens stay valid until they expire. `revokesAtServer(sessionId)` says which. The constructor `DelegationChain(agent, redirectUri)` is deprecated: it built the address with the agent's client ID, which LumoAuth refuses, so its `consentUrl` now throws `LumoAuthConfigException`.
+
+The token that `exchange` and `request` use is bound to the agent. For a token that another API accepts, bind it to that API's https URL (RFC 8707 `resource`, which becomes the token's `aud`). The chain does not keep such a token for the session:
+
+```java
+String forOrders = chain.exchangeForResource("session-1", "https://orders.example.com", "orders:read");
+String forSearch = chain.delegateToSubAgentForResource("session-1", summariserToken, "https://search.example.com", "search:query");
+```
+
+A delegated token carries at most 5 actors (`DelegationResource.MAX_DELEGATION_DEPTH`). LumoAuth refuses an exchange that would add a sixth, and the chain throws `LumoAuthValidationException` ("delegation chain too deep (maximum depth: 5)") with LumoAuth's answer as its cause.
 
 #### Token exchange in detail
 
@@ -821,6 +868,18 @@ TokenResponse delegated = lumo.auth().tokenExchange(
 ```
 
 `resource(…)` sets the RFC 8707 resource indicator. It must be an https URL, and it becomes the token's `aud`. Without it, a token for acting on a user's behalf is bound to the agent's own ID. LumoAuth does not set `aud` from `audience(…)`. `lumo.delegation().exchangeForResource(…)` is a shortcut for the same call.
+
+An agent authenticates the exchange with its actor token. A confidential application that exchanges a user's token for a token of another API (a client exchange) authenticates itself with `client(…)`. The application needs **Enable token exchange** in its token settings.
+
+```java
+TokenResponse forInventory = lumo.auth().tokenExchange(
+    TokenExchangeRequest.of(userToken)
+        .resource("https://inventory.example.com")
+        .scopes(List.of("inventory:read"))
+        .client(ClientAuthentication.secretBasic(clientId, clientSecret)));   // or secretPost(...)
+```
+
+For `private_key_jwt`, pass `ClientAuthentication.privateKeyJwt(clientId, () -> signedAssertion())`. The SDK does not sign the assertion: sign it with your JOSE library, with `iss` and `sub` set to the client ID, `aud` set to the organization's issuer, a short `exp` and a new `jti`. The SDK calls the function once for each request, because LumoAuth accepts each `jti` once.
 
 ### Get a token for an MCP server
 
@@ -1183,13 +1242,13 @@ LumoAuthException
 │   ├── LumoAuthPermissionDeniedException 403: the caller may not do this; requiredScopes() on a scope refusal
 │   ├── LumoAuthNotFoundException         404
 │   └── LumoAuthRateLimitException        429: retryAfter() is an Optional<Duration>
+│       └── LumoAuthBudgetExceededException   the agent has used its budget: 429 budget_exceeded, or checkBudget() (budget())
 ├── LumoAuthValidationException           bad input, or a response that the SDK cannot use (issues())
 ├── LumoAuthConfigException               missing or invalid configuration
 ├── LumoAuthNetworkException              transport failure; getCause() is the IOException
 ├── LumoAuthApprovalDeniedException       a person said no (approval())
 ├── LumoAuthApprovalTimeoutException      nobody answered in time (approval())
-├── LumoAuthApprovalNotDeliveredException the prompt reached no device (reason(), taskId())
-└── LumoAuthBudgetExceededException       the agent has used its budget (budget())
+└── LumoAuthApprovalNotDeliveredException the prompt reached no device (reason(), taskId())
 ```
 
 | Exception | `code()` |
@@ -1206,7 +1265,7 @@ LumoAuthException
 | `LumoAuthApprovalDeniedException` | `APPROVAL_DENIED` |
 | `LumoAuthApprovalTimeoutException` | `APPROVAL_TIMEOUT` |
 | `LumoAuthApprovalNotDeliveredException` | `APPROVAL_NOT_DELIVERED` |
-| `LumoAuthBudgetExceededException` | `BUDGET_EXCEEDED` |
+| `LumoAuthBudgetExceededException` | `budget_exceeded` for LumoAuth's 429, `BUDGET_EXCEEDED` from `checkBudget()` |
 
 A scope refusal has the code `forbidden`, because the server's body sets `error: "forbidden"`. Check the exception type, not the code, to detect a denial.
 
@@ -1315,7 +1374,7 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `delegation().exchange(subjectToken, actorToken, scopes...)` | Token exchange for acting on a user's behalf |
 | `delegation().exchangeForResource(subjectToken, actorToken, resource, scopes)` | The same, bound to a resource |
 | `DelegationResource.parseActorChain(token)`, `tokenSubject(token)` | Read the chain of actors from a token |
-| `DelegationChain.consentUrl`, `handleConsentCallback`, `exchange`, `request`, `delegateToSubAgent`, `revoke`, `revokeAll` | The whole flow in one object |
+| `DelegationChain.consentUrl`, `handleConsentCallback`, `exchange`, `exchangeForResource`, `request`, `delegateToSubAgent`, `delegateToSubAgentForResource`, `revoke`, `revokeAll` | The whole flow in one object |
 | `mcp().token(serverId[, subjectToken])`, `tokenDetailed` | A token bound to one MCP server; `serverId` is the server's registered Resource URI (its https URL) |
 | `mcp().authorizeTool(serverId, subjectType, subjectId, tool)` | For an MCP server: ask whether a user or agent may run a tool. Use the server's own token with `mcp:authorize`. A deny returns `allowed() == false`. |
 

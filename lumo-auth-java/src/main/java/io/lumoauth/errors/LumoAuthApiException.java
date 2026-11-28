@@ -10,8 +10,8 @@ import java.util.Optional;
  * the HTTP status, {@link #body()} the decoded response body (a {@code Map} for JSON
  * objects, a {@code String} otherwise, {@code null} when empty).
  *
- * <p>The four common statuses have their own subclasses; use {@link #of} to build
- * the right one from a response.
+ * <p>The four common statuses have their own subclasses, and so has a spent agent
+ * budget; use {@link #of} to build the right one from a response.
  */
 public class LumoAuthApiException extends LumoAuthException {
 
@@ -28,8 +28,15 @@ public class LumoAuthApiException extends LumoAuthException {
         this.body = body;
     }
 
-    /** Builds the subclass matching the status (401, 403, 404, 429) or a plain API exception. */
+    /**
+     * Builds the subclass matching the status (401, 403, 404, 429) or a plain API exception. A body code
+     * that names a more specific error wins over the status: {@code budget_exceeded} gives a
+     * {@link LumoAuthBudgetExceededException}, which is a {@link LumoAuthRateLimitException}.
+     */
     public static LumoAuthApiException of(int statusCode, String code, String message, Object body, Duration retryAfter) {
+        if (LumoAuthBudgetExceededException.BODY_CODE.equals(code)) {
+            return new LumoAuthBudgetExceededException(statusCode, code, message, body, retryAfter);
+        }
         return switch (statusCode) {
             case 401 -> new LumoAuthAuthenticationException(statusCode, code, message, body);
             case 403 -> new LumoAuthPermissionDeniedException(statusCode, code, message, body);

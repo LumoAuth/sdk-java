@@ -5,7 +5,9 @@ import java.util.List;
 /**
  * The consent redirect a user follows to let an agent act on their behalf.
  *
- * @param clientId    the agent's OAuth client. Required.
+ * @param clientId    the client ID of the APPLICATION that the person signs in to. Required. LumoAuth refuses an agent's
+ *                    {@code agt_…} ID here; {@code DelegationChain} with a {@code ConsentApplication} builds the whole
+ *                    flow, with PKCE.
  * @param redirectUri where consent returns the user. Required.
  * @param scopes      the scopes being requested; defaults to ["documents:read"].
  * @param state       the CSRF token echoed back to the redirect URI.

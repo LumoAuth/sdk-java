@@ -2,6 +2,76 @@
 
 ## Unreleased
 
+- **Fixed:** the consent flow of `DelegationChain`. It built the authorization URL with the agent's
+  client ID, which LumoAuth refuses ("Unknown Application"), and redeemed the code, refreshed and
+  revoked with the agent's credentials. New `DelegationChain(agent, ConsentApplication)`: the URL
+  uses the application's client ID and redirect URI, `openid`, the scopes, `offline_access` (unless
+  `withoutOfflineAccess()`), PKCE (S256) and a random `state`; `handleConsentCallback(sessionId,
+  code, state)` checks the state, and the application redeems the code (with its secret when it is
+  confidential), refreshes the person's token and revokes it. `revoke` ends the grant at LumoAuth
+  as the application; without an application it only forgets local state
+  (`revokesAtServer(sessionId)` says which). `DelegationChain(agent)` is new for `setUserToken`.
+  `DelegationChain(agent, redirectUri)` is deprecated, and its `consentUrl` throws
+  `LumoAuthConfigException`. A call `new DelegationChain(agent, null)` no longer compiles (two
+  constructors match): pass a typed value.
+- **New:** `DelegationChain.exchangeForResource(sessionId, resource, scopes…)` and
+  `delegateToSubAgentForResource(sessionId, subAgentToken, resource, scopes…)` bind the delegated
+  token to an API (RFC 8707 `resource`, the token's `aud`), as the other SDKs do. The session's
+  token for the agent stays as it is.
+- **Fixed:** `DelegationResource.MAX_DELEGATION_DEPTH` is 5, the number of actors that LumoAuth
+  allows (it said 3). `DelegationChain` now recognises LumoAuth's answer for a chain that is too
+  deep (400 `invalid_request`, "Delegation chain too deep: act nesting depth 6 exceeds the maximum
+  of 5") and throws `LumoAuthValidationException` with the limit, as it did for the older
+  `delegation_depth_exceeded` code.
+- **New:** client authentication for a token exchange of a confidential application:
+  `TokenExchangeRequest.client(ClientAuthentication)` with `ClientAuthentication.secretBasic(...)`,
+  `secretPost(...)` or `privateKeyJwt(clientId, assertionSupplier)` (the application signs the
+  assertion; the SDK asks for a new one for each request). Until now the exchange sent no client
+  authentication, so only an agent with its actor token could use it.
+- **Fixed (starter):** when LumoAuth refused a check of `@RequirePermission` or of the `@lumo` bean
+  (for example a bearer token bound to another API with `resource`), the request answered 500
+  with an uncaught `LumoAuthAuthenticationException`. A 401 for the caller's own token now gives
+  401 with a `WWW-Authenticate: Bearer` challenge (`InsufficientAuthenticationException`; a browser
+  signs in again). A 401 for the application's API key, and any 403, deny the check (403) and log
+  the reason. Outages still surface as errors.
+- **Fixed:** a 429 answer with the body code `budget_exceeded` (a spent agent budget) now throws
+  `LumoAuthBudgetExceededException`. It extends `LumoAuthRateLimitException`, so `retryAfter()`
+  works and code that catches the rate-limit error keeps working; `code()` is `budget_exceeded`,
+  `statusCode()` 429 and `budget()` null. `checkBudget()` throws the same class as before
+  (`BUDGET_EXCEEDED`, status 0, with the budget). Until now the server's refusal was a plain
+  `LumoAuthRateLimitException`.
+- **New:** `AgentAskResult.decidedBy()` (`capability`, `pdp` or `deny_override`, with constants).
+- **New:** `AgentBudget` has every limit and counter that LumoAuth sends: `maxApiCallsPerHour()`,
+  `maxApiCallsPerDay()`, `maxTokensPerHour()`, `maxCostPerDayUsd()`, `maxCostPerMonthUsd()`,
+  `hardLimitUsd()` (null when not set), `apiCallsThisHour()`, `apiCallsToday()`,
+  `tokensUsedThisHour()`, `costTodayUsd()`, `costThisMonthUsd()`, and the settings `maxSteps()` and
+  `timeoutSeconds()`. It is read leniently, `raw()` now holds the whole object also inside
+  UserInfo, a limit beyond the `int` range no longer breaks UserInfo, and `exhausted()` without the
+  server's verdict compares every limit with its window. The earlier constructors still work.
+- **Fixed (starter):** sign-out in the starter's default filter chain now also ends the LumoAuth
+  session (OpenID Connect RP-initiated logout). `/logout` sends the browser to the end-session
+  endpoint of the client registration with `id_token_hint` and `post_logout_redirect_uri`, and
+  LumoAuth sends it back to `lumoauth.login.post-logout-redirect-uri` (default `{baseUrl}/`, to be
+  registered as a post-logout redirect URI of the application). Until now `/logout` ended only the
+  session in the app, and the next sign-in went through without a password. Set
+  `lumoauth.login.rp-initiated-logout=false` for the earlier behaviour. A logout success handler
+  that the app sets, for example in a `Customizer<HttpSecurity>` bean, still wins.
+- **Fixed (starter):** role authorities of a bearer token. LumoAuth names roles in the `roles`
+  claim by identifiers such as `ROLE_TENANT_ROLE_ACCOUNT-MANAGER`, and the starter put its prefix
+  in front of them (`ROLE_ROLE_TENANT_ROLE_ACCOUNT-MANAGER`), so `hasRole(...)` never matched. A
+  role now becomes the prefix and its slug in lower case: `ROLE_account-manager`, which
+  `hasRole("account-manager")` matches. `ROLE_USER` and `ROLE_TENANT_ADMIN` keep their names, and
+  the prefix is never added twice. The new `LumoAuthRoles` does the same mapping for your own code.
+  LumoAuth sends roles only to an application that turns on **User roles** in its JWT claims.
+- **New:** `AbacAttributeDefinition` has the fields that LumoAuth sends: `defaultValue()`,
+  `required()`, `system()`, `builtIn()`, `createdAt()` and `updatedAt()` (with
+  `createdAtInstant()` / `updatedAtInstant()`). `active()` is deprecated: LumoAuth does not send
+  `isActive`, so it is always false. The earlier eight-argument constructor still works.
+- **Docs:** the IDs of matched policies and attribute definitions are numbers on the wire; the SDK
+  reads them as text (`81` reads as `"81"`). `abac().myAttributes()` and
+  `abac().resourceAttributes(...)` return the answer as LumoAuth sends it, with the values under
+  `attributes`. The README example shows it.
+
 - **New:** custom domains. An organization that serves LumoAuth on its own domain sets
   `.customDomain("auth.acme.com")` on `LumoAuth.builder()`, `LumoAgent.builder()` or
   `AAuthClient.builder()`, the environment variable `LUMOAUTH_CUSTOM_DOMAIN`, or

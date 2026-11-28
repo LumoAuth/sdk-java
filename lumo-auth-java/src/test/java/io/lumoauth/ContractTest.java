@@ -93,6 +93,38 @@ class ContractTest {
     }
 
     @Test
+    void errorClassesFollowTheParentsAndTheMapsOfTheContract() throws ClassNotFoundException {
+        JsonNode contract = ContractFiles.load("errors.json");
+        Map<String, JsonNode> byName = new HashMap<>();
+        for (JsonNode error : contract.get("errors")) {
+            byName.put(error.get("name").asText(), error);
+        }
+        for (JsonNode error : contract.get("errors")) {
+            if (error.get("parent").isNull()) {
+                continue;
+            }
+            Class<?> type = errorClass(error);
+            Class<?> parent = errorClass(byName.get(error.get("parent").asText()));
+            assertThat(type.getSuperclass()).as("%s extends %s", type.getSimpleName(), parent.getSimpleName()).isEqualTo(parent);
+        }
+        var statuses = contract.get("http_status_map").properties();
+        for (Map.Entry<String, JsonNode> entry : statuses) {
+            Object raised = io.lumoauth.errors.LumoAuthApiException.of(Integer.parseInt(entry.getKey()), null, "m", null, null);
+            assertThat(raised).as("status %s", entry.getKey()).isExactlyInstanceOf(errorClass(byName.get(entry.getValue().asText())));
+        }
+        for (Map.Entry<String, JsonNode> entry : contract.get("body_code_map").properties()) {
+            JsonNode error = byName.get(entry.getValue().asText());
+            int status = error.get("status").isNull() ? 400 : error.get("status").asInt();
+            Object raised = io.lumoauth.errors.LumoAuthApiException.of(status, entry.getKey(), "m", Map.of("error", entry.getKey()), null);
+            assertThat(raised).as("body code %s", entry.getKey()).isExactlyInstanceOf(errorClass(error));
+        }
+    }
+
+    private static Class<?> errorClass(JsonNode error) throws ClassNotFoundException {
+        return Class.forName("io.lumoauth.errors." + error.get("java").asText());
+    }
+
+    @Test
     void sdkVersionMatchesFeatures() {
         JsonNode me = ContractFiles.load("features.json").get("sdks").get("java");
         assertThat(me.get("version").asText()).isEqualTo(Version.SDK);

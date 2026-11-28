@@ -138,14 +138,15 @@ class ResourcesTest {
         assertThatThrownBy(() -> lumo.abac().checkBulk(List.of())).hasMessageContaining("at least one");
         assertThatThrownBy(() -> lumo.abac().checkBulk(List.of(AbacCheck.of("d", "r"), AbacCheck.of("", "r")))).hasMessageContaining("check 1");
 
-        server.on("/orgs/acme/api/v1/abac/my-attributes", Reply.json(Map.of("department", "eng")));
-        assertThat(lumo.abac().myAttributes()).containsEntry("department", "eng");
+        server.on("/orgs/acme/api/v1/abac/my-attributes", Reply.json(Map.of("user_id", "u1", "attributes", Map.of("department", "eng"))));
+        assertThat(lumo.abac().myAttributes()).containsEntry("attributes", Map.of("department", "eng"));
         server.on("/orgs/acme/api/v1/abac/users/u1/attributes/dept", Reply.empty(204));
         lumo.abac().setUserAttribute("u1", "dept", "eng");
         assertThat(server.last().method()).isEqualTo("PUT");
         assertThat(server.last().json()).containsEntry("value", "eng");
-        server.on("/orgs/acme/api/v1/abac/resources/document/d1/attributes", Reply.json(Map.of("owner", "u1")));
-        assertThat(lumo.abac().resourceAttributes("document", "d1")).containsEntry("owner", "u1");
+        server.on("/orgs/acme/api/v1/abac/resources/document/d1/attributes", Reply.json(Map.of("resourceType", "document",
+            "resourceId", "d1", "attributes", Map.of("owner", "u1"))));
+        assertThat(lumo.abac().resourceAttributes("document", "d1")).containsEntry("attributes", Map.of("owner", "u1"));
         server.on("/orgs/acme/api/v1/abac/resources/document/d1/attributes/level", Reply.empty(204));
         lumo.abac().setResourceAttribute("document", "d1", "level", 3);
         assertThat(server.last().json()).containsEntry("value", 3);
@@ -155,6 +156,77 @@ class ResourcesTest {
         assertThat(server.last().query()).isEqualTo("type=user");
         server.on("/orgs/acme/api/v1/abac/attribute-definitions", Reply.json(List.of(Map.of("id", "2", "slug", "x"))));
         assertThat(lumo.abac().attributeDefinitions()).hasSize(1);
+    }
+
+    @Test
+    void abacDecodesTheServersNumericIdsAndDefinitionFields() {
+        // The server's answers, as documented: integer IDs; the second policy is the full object that a caller
+        // with policies.view receives.
+        server.on("/orgs/acme/api/v1/abac/check", Reply.json("""
+            {"allowed":true,"reason":"Access allowed by policy: Engineering API Access",
+             "matchedPolicies":[{"id":12,"name":"Engineering API Access"},
+                                {"id":81,"name":"Cardiology","slug":"cardiology","effect":"allow","priority":10,"conditions":{}}],
+             "user_id":"019d6190-9bba-7b5f-a0a5-07a6d10184d2","resourceType":"api","action":"read","resourceId":"internal-api-v1"}
+            """));
+        AbacDecision decision = lumo.abac().check(AbacCheck.of("api", "read", "internal-api-v1"));
+        assertThat(decision.allowed()).isTrue();
+        assertThat(decision.matchedPolicies()).extracting(p -> p.id()).containsExactly("12", "81");
+        assertThat(decision.matchedPolicies().get(0).effect()).isNull();
+        assertThat(decision.matchedPolicies().get(0).priority()).isZero();
+        assertThat(decision.matchedPolicies().get(1).effect()).isEqualTo("allow");
+        assertThat(decision.matchedPolicies().get(1).priority()).isEqualTo(10);
+
+        server.on("/orgs/acme/api/v1/abac/attribute-definitions", Reply.json("""
+            {"data":[{"id":7,"name":"Department","slug":"department","description":null,"attributeType":"user","dataType":"string",
+                      "validationRules":null,"defaultValue":"none","isRequired":true,"isSystem":false,"builtIn":true,
+                      "createdAt":"2026-11-27T10:00:00+00:00","updatedAt":null}],
+             "pagination":{"total":1,"page":1,"limit":1,"totalPages":1,"hasNextPage":false,"hasPreviousPage":false}}
+            """));
+        io.lumoauth.model.AbacAttributeDefinition definition = lumo.abac().attributeDefinitions().get(0);
+        assertThat(definition.id()).isEqualTo("7");
+        assertThat(definition.slug()).isEqualTo("department");
+        assertThat(definition.defaultValue()).isEqualTo("none");
+        assertThat(definition.required()).isTrue();
+        assertThat(definition.system()).isFalse();
+        assertThat(definition.builtIn()).isTrue();
+        assertThat(definition.createdAtInstant()).contains(java.time.Instant.parse("2026-11-27T10:00:00Z"));
+        assertThat(definition.updatedAtInstant()).isEmpty();
+        assertThat(definition.validationRules()).isEmpty();
+    }
+
+    @Test
+    void aConfidentialApplicationAuthenticatesItsOwnTokenExchange() {
+        server.on("/orgs/acme/api/v1/oauth/token", Reply.json(Map.of("access_token", "A", "expires_in", 600,
+            "issued_token_type", "urn:ietf:params:oauth:token-type:access_token")));
+        TokenExchangeRequest exchange = TokenExchangeRequest.of("USER-TOKEN").resource("https://orders.example.com").scopes(List.of("orders:read"));
+
+        lumo.auth().tokenExchange(exchange.client(io.lumoauth.model.ClientAuthentication.secretBasic("app id", "s3cr:et")));
+        // RFC 6749 2.3.1: each part is form-encoded, then "id:secret" is Base64-encoded.
+        assertThat(server.last().header("Authorization")).isEqualTo("Basic " + java.util.Base64.getEncoder()
+            .encodeToString("app+id:s3cr%3Aet".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThat(server.last().header("X-API-Key")).isNull();
+        assertThat(server.last().form()).containsEntry("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange")
+            .containsEntry("subject_token", "USER-TOKEN").containsEntry("resource", "https://orders.example.com")
+            .doesNotContainKeys("client_secret", "actor_token");
+
+        lumo.auth().tokenExchange(exchange.client(io.lumoauth.model.ClientAuthentication.secretPost("app", "sec")));
+        assertThat(server.last().header("Authorization")).isNull();
+        assertThat(server.last().form()).containsEntry("client_id", "app").containsEntry("client_secret", "sec");
+
+        java.util.concurrent.atomic.AtomicInteger signed = new java.util.concurrent.atomic.AtomicInteger();
+        io.lumoauth.model.ClientAuthentication jwt = io.lumoauth.model.ClientAuthentication.privateKeyJwt("app",
+            () -> "assertion-" + signed.incrementAndGet());
+        lumo.auth().tokenExchange(exchange.client(jwt));
+        lumo.auth().tokenExchange(exchange.client(jwt));
+        assertThat(server.last().form()).containsEntry("client_id", "app")
+            .containsEntry("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+            .containsEntry("client_assertion", "assertion-2").doesNotContainKey("client_secret");
+        assertThat(server.last().header("Authorization")).isNull();
+
+        assertThatThrownBy(() -> io.lumoauth.model.ClientAuthentication.secretBasic("app", " ")).isInstanceOf(LumoAuthValidationException.class);
+        assertThatThrownBy(() -> io.lumoauth.model.ClientAuthentication.privateKeyJwt("", () -> "x")).isInstanceOf(LumoAuthValidationException.class);
+        assertThat(exchange.client(io.lumoauth.model.ClientAuthentication.secretPost("app", "sec")).toString()).doesNotContain("sec]")
+            .contains("clientSecret=present");
     }
 
     @Test
@@ -185,6 +257,9 @@ class ResourcesTest {
         assertThat(server.last().form()).containsEntry("subject_token_type", "urn:ietf:params:oauth:token-type:id_token")
             .containsEntry("actor_token_type", "urn:ietf:params:oauth:token-type:access_token");
         assertThatThrownBy(() -> lumo.auth().clientCredentials("", "s")).isInstanceOf(LumoAuthValidationException.class);
+        // Without client authentication the exchange carries no credential of the application.
+        assertThat(server.last().header("Authorization")).isNull();
+        assertThat(server.last().form()).doesNotContainKeys("client_id", "client_secret", "client_assertion");
 
         server.on("/orgs/acme/api/v1/oauth/revoke", Reply.empty(200));
         lumo.auth().revoke(RevokeRequest.refreshToken("R", "cid", "sec"));
