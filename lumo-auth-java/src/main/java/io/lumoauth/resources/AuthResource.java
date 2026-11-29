@@ -9,6 +9,7 @@ import io.lumoauth.errors.LumoAuthNetworkException;
 import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.internal.ApiRequest;
 import io.lumoauth.internal.HttpTransport;
+import io.lumoauth.internal.Json;
 import io.lumoauth.jose.Jws;
 import io.lumoauth.jose.SigningKey;
 import io.lumoauth.model.AuthorizationResponse;
@@ -37,6 +38,7 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,6 +75,9 @@ public final class AuthResource {
     public static final String GRANT_TYPE_CIBA = "urn:openid:params:grant-type:ciba";
     /** The {@code typ} of a signed request object (RFC 9101). */
     public static final String REQUEST_OBJECT_TYP = "oauth-authz-req+jwt";
+
+    /** The RFC 9396 parameter and claim. */
+    public static final String AUTHORIZATION_DETAILS = "authorization_details";
     /** The algorithms that LumoAuth accepts for a request object. */
     public static final Set<String> REQUEST_OBJECT_ALGORITHMS = Set.of(
         "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512");
@@ -99,26 +104,7 @@ public final class AuthResource {
             throw new LumoAuthValidationException("redirectUri is required to build an authorization URL");
         }
         Routes.Route route = http.resolve(Routes.OAUTH_AUTHORIZE, null);
-        Map<String, String> query = new LinkedHashMap<>();
-        query.put("response_type", isBlank(params.responseType()) ? "code" : params.responseType());
-        query.put("client_id", params.clientId());
-        query.put("redirect_uri", params.redirectUri());
-        query.put("scope", isBlank(params.scope()) ? AuthorizationUrlRequest.DEFAULT_SCOPE : params.scope());
-        if (!isBlank(params.state())) {
-            query.put("state", params.state());
-        }
-        if (!isBlank(params.codeChallenge())) {
-            query.put("code_challenge", params.codeChallenge());
-            query.put("code_challenge_method", isBlank(params.codeChallengeMethod()) ? "S256" : params.codeChallengeMethod());
-        }
-        if (!isBlank(params.prompt())) {
-            query.put("prompt", params.prompt());
-        }
-        if (!isBlank(params.accessType())) {
-            query.put("access_type", params.accessType());
-        }
-        query.putAll(params.extra());
-        return http.baseUrl() + route.path() + "?" + HttpTransport.formEncode(query);
+        return http.baseUrl() + route.path() + "?" + HttpTransport.formEncode(authorizeParameters(params));
     }
 
     /** Trades an authorization code for tokens. */
@@ -133,6 +119,7 @@ public final class AuthResource {
         form.put("client_id", params.clientId());
         putIfPresent(form, "client_secret", params.clientSecret());
         putIfPresent(form, "code_verifier", params.codeVerifier());
+        putDetailsIfPresent(form, params.authorizationDetails());
         return tokenRequest(form);
     }
 
@@ -151,6 +138,7 @@ public final class AuthResource {
         form.put("code", params.code());
         form.put("redirect_uri", params.redirectUri());
         putIfPresent(form, "code_verifier", params.codeVerifier());
+        putDetailsIfPresent(form, params.authorizationDetails());
         return tokenRequest(form, client);
     }
 
@@ -159,15 +147,40 @@ public final class AuthResource {
         if (isBlank(params.refreshToken())) {
             throw new LumoAuthValidationException("refreshToken is required");
         }
+        Map<String, String> form = refreshForm(params);
+        form.put("client_id", params.clientId());
+        putIfPresent(form, "client_secret", params.clientSecret());
+        return tokenRequest(form);
+    }
+
+    /**
+     * A refresh-token grant that authenticates as {@code client} (each attempt, so a DPoP nonce retry gets a
+     * new assertion); {@code clientId} and {@code clientSecret} of {@code params} are not used.
+     */
+    public TokenResponse refreshToken(RefreshTokenRequest params, ClientAuthentication client) {
+        if (isBlank(params.refreshToken())) {
+            throw new LumoAuthValidationException("refreshToken is required");
+        }
+        requireClient(client);
+        return tokenRequest(refreshForm(params), client);
+    }
+
+    private static Map<String, String> refreshForm(RefreshTokenRequest params) {
         Map<String, String> form = new LinkedHashMap<>();
         form.put("grant_type", "refresh_token");
         form.put("refresh_token", params.refreshToken());
-        form.put("client_id", params.clientId());
-        putIfPresent(form, "client_secret", params.clientSecret());
         if (!params.scopes().isEmpty()) {
             form.put("scope", Models.joinScopes(params.scopes()));
         }
-        return tokenRequest(form);
+        putDetailsIfPresent(form, params.authorizationDetails());
+        return form;
+    }
+
+    /** A token request's {@code authorization_details}: absent for null (the whole grant), {@code []} for none. */
+    private static void putDetailsIfPresent(Map<String, String> form, List<Map<String, Object>> details) {
+        if (details != null) {
+            form.put(AUTHORIZATION_DETAILS, Json.encodeVerbatimToString(details));
+        }
     }
 
     /** The machine-to-machine client-credentials grant. No scopes means the client's defaults. */
@@ -291,6 +304,9 @@ public final class AuthResource {
             form.put("scope", Models.joinScopes(params.scopes()));
         }
         putIfPresent(form, "resource", params.resource());
+        if (!params.authorizationDetails().isEmpty()) {
+            form.put(AUTHORIZATION_DETAILS, Json.encodeVerbatimToString(params.authorizationDetails()));
+        }
         DeviceAuthorization answer = http.call(Routes.OAUTH_DEVICE_AUTHORIZATION, null,
             authenticated(ApiRequest.empty().withForm(form), params.client()).noAuth(), DeviceAuthorization.class);
         if (answer == null || isBlank(answer.deviceCode()) || isBlank(answer.userCode())) {
@@ -402,6 +418,10 @@ public final class AuthResource {
             throw new LumoAuthValidationException("a request object lives from 1 second to 10 minutes");
         }
         Map<String, Object> claims = new LinkedHashMap<>(authorizeParameters(params));
+        if (claims.get(AUTHORIZATION_DETAILS) instanceof String text) {
+            // A JSON array claim, not a string (RFC 9396 section 3), also when it came as an extra parameter.
+            claims.put(AUTHORIZATION_DETAILS, requestObjectDetails(text));
+        }
         long now = Instant.now().getEpochSecond();
         claims.put("iss", params.clientId());
         claims.put("aud", http.issuer());
@@ -698,7 +718,25 @@ public final class AuthResource {
         putIfPresent(query, "prompt", params.prompt());
         putIfPresent(query, "access_type", params.accessType());
         query.putAll(params.extra());
+        if (!params.authorizationDetails().isEmpty()) {
+            query.put(AUTHORIZATION_DETAILS, Json.encodeVerbatimToString(params.authorizationDetails()));
+        }
         return query;
+    }
+
+    /** The {@code authorization_details} JSON text of a request as the array a request object carries. */
+    private static List<Map<String, Object>> requestObjectDetails(String text) {
+        Object value = Json.toValue(Json.tryParse(text.getBytes(StandardCharsets.UTF_8)));
+        if (!(value instanceof List<?> list) || list.stream().anyMatch(entry -> !(entry instanceof Map))) {
+            throw new LumoAuthValidationException("authorization_details must be a JSON array of objects");
+        }
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (Object entry : list) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            ((Map<?, ?>) entry).forEach((k, v) -> copy.put(String.valueOf(k), v));
+            entries.add(copy);
+        }
+        return Models.authorizationDetails(entries);
     }
 
     private static void requireClient(ClientAuthentication client) {

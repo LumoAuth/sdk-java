@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
+import org.springframework.core.ResolvableType;
 import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
@@ -158,36 +159,83 @@ public class LumoAuthLoginAutoConfiguration {
     }
 
     /**
-     * Spring Security's {@code OidcUserService} for a DPoP-bound sign-in: its UserInfo request presents the token
-     * as {@code DPoP} with a proof (LumoAuth refuses a bound token sent as {@code Bearer}). Spring Security's login
-     * uses this bean.
+     * Spring Security's {@code OidcUserService} for a DPoP-bound sign-in or one with authorization details: its
+     * UserInfo request presents a bound token as {@code DPoP} with a proof (LumoAuth refuses a bound token sent
+     * as {@code Bearer}), and the user is a {@link LumoAuthOidcUser} when the token response carried
+     * {@code authorization_details}. Spring Security's login uses this bean; it backs off when the app has its own.
      */
     @Bean
     @ConditionalOnMissingBean(name = "lumoAuthOidcUserService")
-    @ConditionalOnProperty(prefix = "lumoauth.login", name = "dpop", havingValue = "true")
+    @Conditional(OwnUserService.class)
     public org.springframework.security.oauth2.client.userinfo.OAuth2UserService<
         org.springframework.security.oauth2.client.oidc.userinfo.OidcUserRequest,
         org.springframework.security.oauth2.core.oidc.user.OidcUser> lumoAuthOidcUserService(LumoAuthLoginKeys keys) {
-        org.springframework.web.client.RestTemplate rest = new org.springframework.web.client.RestTemplate();
-        rest.setErrorHandler(new org.springframework.security.oauth2.client.http.OAuth2ErrorResponseErrorHandler());
-        rest.getInterceptors().add(new LumoAuthDpopRequestInterceptor(keys.dpop()));
-        org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService users =
-            new org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService();
-        users.setRestOperations(rest);
         org.springframework.security.oauth2.client.oidc.userinfo.OidcUserService oidc =
             new org.springframework.security.oauth2.client.oidc.userinfo.OidcUserService();
-        oidc.setOauth2UserService(users);
-        return oidc;
+        if (keys.dpop() != null) {
+            org.springframework.web.client.RestTemplate rest = new org.springframework.web.client.RestTemplate();
+            rest.setErrorHandler(new org.springframework.security.oauth2.client.http.OAuth2ErrorResponseErrorHandler());
+            rest.getInterceptors().add(new LumoAuthDpopRequestInterceptor(keys.dpop()));
+            org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService users =
+                new org.springframework.security.oauth2.client.userinfo.DefaultOAuth2UserService();
+            users.setRestOperations(rest);
+            oidc.setOauth2UserService(users);
+        }
+        return request -> LumoAuthOidcUser.withGrantedDetails(oidc.loadUser(request), request);
     }
 
-    /** The resolver is needed for PAR, signed requests or a response mode. */
+    /** Where a failed sign-in ends: Spring Security's login page with the error, as for an error at the callback. */
+    static final String SIGN_IN_FAILURE_URL = "/login?error";
+
+    private static final org.apache.commons.logging.Log log =
+        org.apache.commons.logging.LogFactory.getLog(LumoAuthLoginAutoConfiguration.class);
+
+    /**
+     * Sends the browser to {@link #SIGN_IN_FAILURE_URL} when the authorization request cannot be built, and logs
+     * why (LumoAuth's answer names the refused member, never a value or a secret).
+     */
+    static org.springframework.security.web.authentication.AuthenticationFailureHandler signInRequestFailure() {
+        org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler page =
+            new org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler(SIGN_IN_FAILURE_URL);
+        return (request, response, exception) -> {
+            Throwable reason = exception.getCause() != null ? exception.getCause() : exception;
+            log.warn("The sign-in request could not be started: " + reason.getClass().getSimpleName() + ": " + reason.getMessage());
+            page.onAuthenticationFailure(request, response, exception);
+        };
+    }
+
+    /** The resolver is needed for PAR, signed requests, a response mode or authorization details. */
     static final class OwnAuthorizationRequests implements Condition {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
             Environment env = context.getEnvironment();
             return env.getProperty("lumoauth.login.use-par", Boolean.class, false)
                 || env.getProperty("lumoauth.login.sign-requests", Boolean.class, false)
-                || !env.getProperty("lumoauth.login.response-mode", "").isBlank();
+                || !env.getProperty("lumoauth.login.response-mode", "").isBlank()
+                || !env.getProperty("lumoauth.login.authorization-details", "").isBlank();
+        }
+    }
+
+    /**
+     * The starter's user service is needed for DPoP (the UserInfo call) or authorization details (the
+     * signed-in user carries them), and only when the app has no {@code OAuth2UserService} of its own:
+     * with two, Spring Security would use neither.
+     */
+    static final class OwnUserService implements Condition {
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            Environment env = context.getEnvironment();
+            boolean wanted = env.getProperty("lumoauth.login.dpop", Boolean.class, false)
+                || !env.getProperty("lumoauth.login.authorization-details", "").isBlank();
+            if (!wanted || context.getBeanFactory() == null) {
+                return wanted;
+            }
+            ResolvableType type = ResolvableType.forClassWithGenerics(
+                org.springframework.security.oauth2.client.userinfo.OAuth2UserService.class,
+                org.springframework.security.oauth2.client.oidc.userinfo.OidcUserRequest.class,
+                org.springframework.security.oauth2.core.oidc.user.OidcUser.class);
+            return java.util.Arrays.stream(context.getBeanFactory().getBeanNamesForType(type, true, false))
+                .allMatch("lumoAuthOidcUserService"::equals);
         }
     }
 
@@ -223,6 +271,16 @@ public class LumoAuthLoginAutoConfiguration {
                 if (resolver != null) {
                     oauth2.authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(resolver));
                 }
+                // A request that cannot be built (a refused push, a refused authorization_details) fails the
+                // sign-in like an error at the callback, instead of Spring Security's default 500.
+                oauth2.withObjectPostProcessor(new org.springframework.security.config.ObjectPostProcessor<
+                        org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter>() {
+                    @Override
+                    public <O extends org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter> O postProcess(O filter) {
+                        filter.setAuthenticationFailureHandler(signInRequestFailure());
+                        return filter;
+                    }
+                });
             });
         LumoAuthLoginKeys keys = loginKeys.getIfAvailable();
         ClientRegistrationRepository callbackRegistrations = registrations.getIfAvailable();

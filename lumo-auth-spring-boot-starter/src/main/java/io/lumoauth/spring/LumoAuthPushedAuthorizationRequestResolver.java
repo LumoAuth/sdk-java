@@ -2,11 +2,13 @@ package io.lumoauth.spring;
 
 import io.lumoauth.LumoAuth;
 import io.lumoauth.internal.HttpTransport;
+import io.lumoauth.internal.Json;
 import io.lumoauth.jose.ClientAssertionSigner;
 import io.lumoauth.jose.SigningKey;
 import io.lumoauth.model.AuthorizationUrlRequest;
 import io.lumoauth.model.ClientAuthentication;
 import io.lumoauth.model.PushedAuthorizationResponse;
+import io.lumoauth.resources.AuthResource;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
@@ -36,15 +38,18 @@ import java.util.Set;
  * http.oauth2Login(oauth2 -> oauth2.authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(resolver)));
  * }</pre>
  *
- * Use it for an application with "Require PAR" or a FAPI profile. A failed push answers the sign-in
- * request with LumoAuth's error (an exception that Spring MVC turns into an error page).
+ * Use it for an application with "Require PAR" or a FAPI profile. A failed push throws LumoAuth's
+ * error. In the starter's filter chain the sign-in then ends on {@code /login?error} and the reason is
+ * logged; in your own chain Spring Security answers 500 unless you give
+ * {@code OAuth2AuthorizationRequestRedirectFilter} a failure handler ({@code withObjectPostProcessor}).
  *
  * <p>For FAPI 2 ({@link #forLogin}): the push authenticates with {@code private_key_jwt} when the
  * registration uses it, the parameters go as a request object signed with the application's key
  * ({@code lumoauth.login.sign-requests}), the request carries {@code response_mode}
  * ({@code lumoauth.login.response-mode}) and PKCE, and with a DPoP key the push carries a proof, so
  * the code is bound to the key. Without PAR a signed request goes by value ({@code client_id} and
- * {@code request}).
+ * {@code request}). RFC 9396 authorization details ({@code lumoauth.login.authorization-details}) go as
+ * the {@code authorization_details} parameter (JSON), and as an array claim in a signed request.
  */
 public final class LumoAuthPushedAuthorizationRequestResolver implements OAuth2AuthorizationRequestResolver {
 
@@ -86,9 +91,14 @@ public final class LumoAuthPushedAuthorizationRequestResolver implements OAuth2A
         DefaultOAuth2AuthorizationRequestResolver defaults = new DefaultOAuth2AuthorizationRequestResolver(registrations,
             OAuth2AuthorizationRequestRedirectFilter.DEFAULT_AUTHORIZATION_REQUEST_BASE_URI);
         String responseMode = keys.responseMode();
+        // A JSON text, not the list: Spring Security would send each element of an Iterable as its own parameter.
+        String details = keys.authorizationDetails().isEmpty() ? null : Json.encodeVerbatimToString(keys.authorizationDetails());
         defaults.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce().andThen(builder -> {
             if (responseMode != null) {
                 builder.additionalParameters(params -> params.put("response_mode", responseMode));
+            }
+            if (details != null) {
+                builder.additionalParameters(params -> params.put(AuthResource.AUTHORIZATION_DETAILS, details));
             }
         }));
         LumoAuth client = keys.dpop() == null ? lumo : LumoAuth.builder()

@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **New:** RFC 9396 authorization details in the user sign-in calls.
+  `AuthorizationUrlRequest.Builder.authorizationDetails(list)` puts them in the authorization URL and
+  the pushed request (as JSON) and in a signed request object (as an array claim; an
+  `authorization_details` extra parameter is turned into an array too);
+  `DeviceAuthorizationRequest.authorizationDetails(list)` and
+  `AuthorizationCodeFlow.Builder.authorizationDetails(list)` take the same list. Each entry must be
+  an object with a non-empty string `type`. `TokenResponse.authorizationDetails()`,
+  `IntrospectionResult.authorizationDetails()` and `AccessTokenClaims.authorizationDetails()` return
+  what LumoAuth granted, with every member kept. `CodeExchangeRequest.authorizationDetails(list)` and
+  `RefreshTokenRequest.authorizationDetails(list)` ask the code exchange or a refresh for a subset of
+  the grant (an empty list for none; left out, the whole grant), also through
+  `AuthorizationCodeFlow.complete(pending, params, list)` and `refresh(session, list)`. The old
+  constructors of `AuthorizationUrlRequest`, `DeviceAuthorizationRequest`, `CodeExchangeRequest`,
+  `RefreshTokenRequest` and `TokenResponse` remain.
+- **New:** `auth().refreshToken(RefreshTokenRequest, ClientAuthentication)`: a refresh that
+  authenticates like the other token requests (`private_key_jwt`, attestation; a new assertion on a
+  DPoP nonce retry).
+- **Fixed:** `AuthorizationCodeFlow.refresh` sent only the client ID and the client secret, so a flow
+  set up with `clientAuthentication(...)` (for example `private_key_jwt`) could not refresh; it now
+  authenticates as that client.
+- **New (starter):** `lumoauth.login.authorization-details` (a JSON array) asks for authorization
+  details at each sign-in; a property that is not a list of typed objects stops the start. When the
+  token response names granted details, the signed-in user is a `LumoAuthOidcUser` with
+  `authorizationDetails()`. The starter's `OidcUserService` bean is no longer added when the app has
+  an `OAuth2UserService<OidcUserRequest, OidcUser>` of its own (with two, Spring Security used
+  neither).
+- **Changed (starter):** a sign-in request that cannot be started (for example a pushed request that
+  LumoAuth refuses) now ends on `/login?error`, as an error at the callback does, instead of Spring
+  Security's 500; the reason is logged as a warning.
 - **New (starter):** a FAPI 2 sign-in with properties: `lumoauth.login.private-key` (+ `key-id`,
   `key-algorithm`) makes the registration `private_key_jwt` for PAR, the code exchange and the
   refresh (Spring Security's `RestClient...TokenResponseClient` beans with an assertion converter);

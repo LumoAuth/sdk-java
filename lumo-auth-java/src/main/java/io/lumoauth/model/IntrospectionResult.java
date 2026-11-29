@@ -74,6 +74,11 @@ public record IntrospectionResult(
         return List.of();
     }
 
+    /** The RFC 9396 {@code authorization_details} of the token, every member kept; empty when it has none. */
+    public List<Map<String, Object>> authorizationDetails() {
+        return Models.receivedAuthorizationDetails(raw.get("authorization_details"));
+    }
+
     /** {@link #exp} as an instant, when sent. */
     public Optional<Instant> expiresAt() {
         return exp > 0 ? Optional.of(Instant.ofEpochSecond(exp)) : Optional.empty();

@@ -1,5 +1,7 @@
 package io.lumoauth.model;
 
+import io.lumoauth.errors.LumoAuthValidationException;
+
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
@@ -71,5 +73,50 @@ public final class Models {
     /** Renders scopes for the wire. */
     public static String joinScopes(List<String> scopes) {
         return scopes == null ? "" : String.join(" ", scopes);
+    }
+
+    /**
+     * RFC 9396 authorization details for a request: an unmodifiable copy, or an empty list for null.
+     * Each entry must be an object with a non-empty string {@code type}; anything more (known types,
+     * their fields) is the server's to check.
+     *
+     * @throws LumoAuthValidationException for an entry without a type
+     */
+    public static List<Map<String, Object>> authorizationDetails(List<? extends Map<String, ?>> in) {
+        if (in == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> out = new ArrayList<>(in.size());
+        for (Map<String, ?> entry : in) {
+            if (entry == null || !(entry.get("type") instanceof String type) || type.isEmpty()) {
+                throw new LumoAuthValidationException("each authorization_details entry must be an object with a non-empty string \"type\"");
+            }
+            out.add(Collections.unmodifiableMap(new LinkedHashMap<>(entry)));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /**
+     * RFC 9396 authorization details as received (token response, access-token claim, introspection):
+     * the objects of a JSON array with every member kept; an empty list when there are none.
+     */
+    public static List<Map<String, Object>> receivedAuthorizationDetails(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Map<String, Object>> out = new ArrayList<>(list.size());
+        for (Object entry : list) {
+            if (entry instanceof Map<?, ?> map) {
+                Map<String, Object> copy = new LinkedHashMap<>();
+                map.forEach((k, v) -> copy.put(String.valueOf(k), v));
+                out.add(Collections.unmodifiableMap(copy));
+            }
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /** The {@code type} of each authorization details entry, for a {@code toString} without the values. */
+    static List<Object> detailTypes(List<Map<String, Object>> details) {
+        return details.stream().map(entry -> entry.get("type")).toList();
     }
 }

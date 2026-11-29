@@ -1,6 +1,7 @@
 package io.lumoauth.model;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -10,6 +11,9 @@ import java.util.Map;
  * AuthorizationUrlRequest.builder(clientId, "https://app.example.com/callback")
  *     .state(state).codeChallenge(challenge).build();
  * }</pre>
+ *
+ * @param authorizationDetails RFC 9396 rich authorization requests: objects with a {@code type}, sent as
+ *                             the {@code authorization_details} parameter (JSON) or claim (array); empty for none
  */
 public record AuthorizationUrlRequest(
     String clientId,
@@ -21,12 +25,22 @@ public record AuthorizationUrlRequest(
     String codeChallengeMethod,
     String prompt,
     String accessType,
-    Map<String, String> extra
+    Map<String, String> extra,
+    List<Map<String, Object>> authorizationDetails
 ) {
     public static final String DEFAULT_SCOPE = "openid profile email";
 
     public AuthorizationUrlRequest {
         extra = Models.map(extra);
+        authorizationDetails = Models.authorizationDetails(authorizationDetails);
+    }
+
+    /** A request without authorization details. */
+    public AuthorizationUrlRequest(String clientId, String redirectUri, String scope, String state, String responseType,
+                                   String codeChallenge, String codeChallengeMethod, String prompt, String accessType,
+                                   Map<String, String> extra) {
+        this(clientId, redirectUri, scope, state, responseType, codeChallenge, codeChallengeMethod, prompt, accessType,
+            extra, null);
     }
 
     public static Builder builder(String clientId, String redirectUri) {
@@ -44,6 +58,7 @@ public record AuthorizationUrlRequest(
         private String prompt;
         private String accessType;
         private final Map<String, String> extra = new LinkedHashMap<>();
+        private List<Map<String, Object>> authorizationDetails = List.of();
 
         private Builder(String clientId, String redirectUri) {
             this.clientId = clientId;
@@ -97,9 +112,19 @@ public record AuthorizationUrlRequest(
             return this;
         }
 
+        /**
+         * RFC 9396 authorization details: what the person is asked to allow beyond the scopes, for
+         * example {@code Map.of("type", "payment_initiation", "actions", List.of("initiate"), "identifier", "invoice-4711")}.
+         * Each entry needs a non-empty string {@code type}; LumoAuth checks the type, its fields and its actions.
+         */
+        public Builder authorizationDetails(List<? extends Map<String, ?>> value) {
+            this.authorizationDetails = Models.authorizationDetails(value);
+            return this;
+        }
+
         public AuthorizationUrlRequest build() {
             return new AuthorizationUrlRequest(clientId, redirectUri, scope, state, responseType,
-                codeChallenge, codeChallengeMethod, prompt, accessType, extra);
+                codeChallenge, codeChallengeMethod, prompt, accessType, extra, authorizationDetails);
         }
     }
 }

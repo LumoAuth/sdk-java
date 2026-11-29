@@ -58,6 +58,11 @@ public record AccessTokenClaims(String issuer, String subject, List<String> audi
         return jkt != null;
     }
 
+    /** The RFC 9396 {@code authorization_details} claim, every member kept; empty when the token has none. */
+    public List<Map<String, Object>> authorizationDetails() {
+        return Models.receivedAuthorizationDetails(claims.get("authorization_details"));
+    }
+
     /** A string claim. */
     public Optional<String> claim(String name) {
         return claims.get(name) instanceof String s ? Optional.of(s) : Optional.empty();

@@ -54,6 +54,7 @@ if (lumo.permissions().check("invoice.approve")) {
   - [Sign in on a device without a browser](#sign-in-on-a-device-without-a-browser)
   - [Ask a person on another device (CIBA)](#ask-a-person-on-another-device-ciba)
   - [Push and sign authorization requests (PAR, JAR, JARM)](#push-and-sign-authorization-requests-par-jar-jarm)
+  - [Ask for a specific permission (authorization details)](#ask-for-a-specific-permission-authorization-details)
   - [Authenticate an application with a key](#authenticate-an-application-with-a-key)
   - [Bind tokens to a key (DPoP)](#bind-tokens-to-a-key-dpop)
   - [Introspect a token](#introspect-a-token)
@@ -526,7 +527,7 @@ AuthorizationCodeFlow flow = AuthorizationCodeFlow.builder(lumo, clientId, "http
     .build();
 ```
 
-With `usePar`, the browser carries only the client ID and a reference to the stored request. An application with **Require PAR** or a FAPI profile needs it. With `responseMode("jwt")`, `complete` verifies the `response` parameter of the callback and refuses a callback without it. See [Push and sign authorization requests](#push-and-sign-authorization-requests-par-jar-jarm). With a DPoP signer on `lumo`, PAR and the code exchange carry a proof. `refresh` keeps the earlier refresh token and ID token when the answer leaves them out, so sign-out still has `id_token_hint`.
+With `usePar`, the browser carries only the client ID and a reference to the stored request. An application with **Require PAR** or a FAPI profile needs it. With `responseMode("jwt")`, `complete` verifies the `response` parameter of the callback and refuses a callback without it. See [Push and sign authorization requests](#push-and-sign-authorization-requests-par-jar-jarm). With a DPoP signer on `lumo`, PAR and the code exchange carry a proof. `refresh` authenticates as `clientAuthentication` and keeps the earlier refresh token and ID token when the answer leaves them out, so sign-out still has `id_token_hint`.
 
 ### Work with tokens directly
 
@@ -618,6 +619,41 @@ TokenResponse tokens = lumo.auth().exchangeCode(
 `verifyAuthorizationResponse` checks the signature against the organization's keys (read through its discovery document and cached), and then `iss`, `aud` (your client ID), `exp` and the state. It refuses `alg: none` and HMAC. A failed check throws `TokenVerificationException` with the code `invalid_authorization_response`.
 
 [`AuthorizationCodeFlow`](#sign-in-without-spring) does all of this with `usePar`, `requestObjectKey` and `responseMode`. The Spring Boot starter has `lumoauth.login.use-par` (see [Sign users in with LumoAuth](#sign-users-in-with-lumoauth)).
+
+### Ask for a specific permission (authorization details)
+
+A scope names a broad permission, such as `payments`. Authorization details (RFC 9396) describe one specific permission, such as "start the payment of invoice 4711". Each entry is an object with a `type` and the common fields of RFC 9396: `actions`, `locations`, `datatypes`, `identifier` and `privileges`. The type must be one of your organization's authorization details types and one that the application may ask for. LumoAuth checks the entries and names what it granted in the token response.
+
+```java
+List<Map<String, Object>> details = List.of(Map.of(
+    "type", "payment_initiation",
+    "actions", List.of("initiate"),
+    "identifier", "invoice-4711",
+    "locations", List.of("https://api.example.com/payments")));
+
+AuthorizationUrlRequest params = AuthorizationUrlRequest.builder(clientId, redirectUri)
+    .state(state).codeChallenge(pkce.challenge())
+    .authorizationDetails(details)
+    .build();
+String url = lumo.auth().authorizationUrl(params);   // or pushAuthorizationRequest(params, app), createRequestObject(params, key)
+
+// after the callback
+TokenResponse tokens = lumo.auth().exchangeCode(exchange, app);
+List<Map<String, Object>> granted = tokens.authorizationDetails();
+```
+
+The SDK sends the list as JSON in the `authorization_details` parameter, and as an array claim in a signed request object. It checks only that each entry has a non-empty `type`; LumoAuth checks the rest. `DeviceAuthorizationRequest.authorizationDetails(...)` and `AuthorizationCodeFlow.Builder.authorizationDetails(...)` take the same list. The granted details are in `TokenResponse.authorizationDetails()`, `IntrospectionResult.authorizationDetails()` and, on your API, `AccessTokenClaims.authorizationDetails()`, each with every field that LumoAuth sent. LumoAuth refuses an entry that it does not allow with the code `invalid_authorization_details`: a `LumoAuthApiException` with status 400, or an error at your callback.
+
+The code exchange and a refresh give a token for everything the person approved. To get a token for part of it, ask for a subset; an empty list asks for none. LumoAuth refuses more than was approved.
+
+```java
+TokenResponse first = lumo.auth().exchangeCode(
+    CodeExchangeRequest.of(code, redirectUri, clientId).codeVerifier(verifier).authorizationDetails(List.of(details.get(0))), app);
+TokenResponse narrowed = lumo.auth().refreshToken(
+    RefreshTokenRequest.of(refreshToken, clientId, null).authorizationDetails(List.of(details.get(0))), app);
+```
+
+`AuthorizationCodeFlow.complete(pending, params, subset)` and `refresh(session, subset)` do the same in the web flow. In the Spring Boot starter, set `lumoauth.login.authorization-details` (see [Sign users in with LumoAuth](#sign-users-in-with-lumoauth)).
 
 ### Authenticate an application with a key
 
@@ -763,6 +799,7 @@ Your IDE completes and documents every key, because the starter includes configu
 | `lumoauth.login.default-filter-chain` | `true` | Add the starter's `SecurityFilterChain` |
 | `lumoauth.login.rp-initiated-logout` | `true` | In the starter's `SecurityFilterChain`, sign-out also ends the LumoAuth session |
 | `lumoauth.login.post-logout-redirect-uri` | `{baseUrl}/` | Where LumoAuth sends the browser after sign-out. Register it as a post-logout redirect URI of the application. `{baseUrl}` is the address of your app |
+| `lumoauth.login.authorization-details` | none | RFC 9396 authorization details for each sign-in, as a JSON array such as `[{"type":"payment_initiation","actions":["initiate"]}]` |
 | `lumoauth.security.role-authority-prefix` | `ROLE_` | Prefix for role authorities: a role becomes the prefix and its slug, such as `ROLE_editor` |
 | `lumoauth.security.capability-authority-prefix` | `CAPABILITY_` | Prefix for agent capability authorities |
 | `lumoauth.security.permission-authority-prefix` | `PERMISSION_` | Prefix for permission authorities |
@@ -825,9 +862,15 @@ Add `spring-boot-starter-oauth2-client` and set `lumoauth.login.client-id` and `
 
 For the last rule, the starter sends the browser to LumoAuth's end-session endpoint with the ID token (`id_token_hint`) and `lumoauth.login.post-logout-redirect-uri`, which is your app's root by default. LumoAuth ends the session and sends the browser back to that address. Add the address to the application's **Post-logout redirect URIs** in the portal (**Configuration** tab, **Logout** section). Otherwise the person stays on LumoAuth's "You have been logged out" page. A session that did not start with the browser sign-in, such as a bearer token, ends only in your app. To end only the session in your app, set `lumoauth.login.rp-initiated-logout=false`.
 
+Sign-out follows Spring Security's rules. `GET /logout` shows a page with a **Log Out** button and changes nothing, so a link on another site cannot sign a person out. The button sends a `POST` with Spring Security's CSRF token. A `POST` without the token, such as one from another site, gets 403. If your app sets a `Content-Security-Policy` with `form-action`, add the address of your LumoAuth sign-in to it, such as `form-action 'self' https://app.lumoauth.dev` or your custom domain. Otherwise the browser blocks the redirect to LumoAuth after the sign-out, and the LumoAuth session stays open.
+
 The starter's sign-out handler is a default. A logout success handler that you set yourself, for example in a `Customizer<HttpSecurity>` bean, is used instead. A `logoutSuccessUrl(...)` alone does not replace it: to come back to another page, set `lumoauth.login.post-logout-redirect-uri` to it.
 
 To use your own rules, set `lumoauth.login.default-filter-chain=false` or define your own `SecurityFilterChain`. In your own chain, add `OidcClientInitiatedLogoutSuccessHandler` to `logout()` to end the LumoAuth session too.
+
+To ask for [authorization details](#ask-for-a-specific-permission-authorization-details) at each sign-in, set `lumoauth.login.authorization-details` to a JSON array. They go in the authorization URL, the pushed request or the signed request object. When the token response names granted details, the signed-in user is a `LumoAuthOidcUser`, and `authorizationDetails()` returns them. The starter's `OidcUserService` builds that user. The starter does not add it when your app has an `OAuth2UserService<OidcUserRequest, OidcUser>` bean of its own.
+
+When the sign-in request cannot be started, for example because LumoAuth refuses the pushed request, the browser ends on the login page with an error, as for an error at the callback. The starter logs the reason as a warning.
 
 For an application with **Require PAR** or a FAPI profile, set `lumoauth.login.use-par=true`. Spring Security 7.1 has no PAR switch for its OAuth client, so the starter adds `LumoAuthPushedAuthorizationRequestResolver`. Spring Security still builds the request (state, nonce, PKCE) and keeps it for the callback. The resolver pushes its parameters to LumoAuth with the registration's client authentication (`client_secret_basic`, `client_secret_post` or none) and sends the browser with only `client_id` and `request_uri`. The default chain uses it; in your own chain, set the bean as the resolver:
 

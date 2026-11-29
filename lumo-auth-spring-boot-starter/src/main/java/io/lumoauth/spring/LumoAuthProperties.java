@@ -332,6 +332,12 @@ public class LumoAuthProperties {
         /** The response_mode of the authorization request. jwt (JARM) makes LumoAuth sign the response, which the starter verifies. */
         private String responseMode;
         /**
+         * RFC 9396 authorization details asked for at each sign-in, as a JSON array of objects that each have a
+         * "type", for example [{"type":"payment_initiation","actions":["initiate"]}]. What LumoAuth granted is on
+         * the signed-in user (LumoAuthOidcUser).
+         */
+        private String authorizationDetails;
+        /**
          * Whether the tokens of the sign-in are bound to a DPoP key (RFC 9449): PAR, the code exchange and the
          * refresh carry a proof, and the session's calls present the token with a proof.
          */
@@ -388,6 +394,14 @@ public class LumoAuthProperties {
 
         public void setResponseMode(String responseMode) {
             this.responseMode = responseMode;
+        }
+
+        public String getAuthorizationDetails() {
+            return authorizationDetails;
+        }
+
+        public void setAuthorizationDetails(String authorizationDetails) {
+            this.authorizationDetails = authorizationDetails;
         }
 
         public boolean isDpop() {

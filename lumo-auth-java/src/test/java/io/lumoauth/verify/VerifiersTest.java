@@ -81,6 +81,15 @@ class VerifiersTest {
     }
 
     @Test
+    void theAuthorizationDetailsClaimIsExposedWithEveryMember() {
+        List<Map<String, Object>> details = List.of(Map.of("type", "payment_initiation", "actions", List.of("initiate"),
+            "instructedAmount", Map.of("currency", "EUR", "amount", "42.00"), "x-custom", true));
+        AccessTokenClaims claims = verifier().verify(accessToken(c -> c.put("authorization_details", details)));
+        assertThat(claims.authorizationDetails()).isEqualTo(details);
+        assertThat(verifier().verify(accessToken(c -> { })).authorizationDetails()).isEmpty();
+    }
+
+    @Test
     void everyAccessTokenRuleRefuses() {
         AccessTokenVerifier verifier = verifier();
         Map<String, String> cases = new HashMap<>();

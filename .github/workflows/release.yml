@@ -1,0 +1,220 @@
+# Publishes io.lumoauth:lumo-auth-parent, lumo-auth-java and lumo-auth-spring-boot-starter to
+# Maven Central when a release tag java-v<X.Y.Z> is pushed (playbooks/release/sdk-release java …
+# pushes it; see playbooks/sdk-ci-publishing.md).
+#
+# Maven Central has no OIDC Trusted Publishing, so this workflow needs two secrets of the
+# `maven-central` environment: a Central Portal user token and the release GPG key. Only the
+# publish job can read them, and it runs no Maven and no project code: it signs the files that the
+# build job staged, zips them into one bundle and uploads it through the Portal API.
+#
+# The workflow that runs is the copy in the tagged commit, so the checks in it catch mistakes, not
+# someone who can push tags. Who can publish is set in GitHub: the tag ruleset (who may create
+# java-v* tags) and the `maven-central` environment (only java-v* tags may deploy to it).
+name: Release
+
+on:
+  push:
+    tags: ['java-v*']
+
+permissions: {}
+
+# bash -eo pipefail: a failing command inside a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and stage
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Run only in LumoAuth/sdk-java
+        run: |
+          if [[ $GITHUB_REPOSITORY != LumoAuth/sdk-java ]]; then
+            echo "::error::This workflow publishes LumoAuth/sdk-java, not $GITHUB_REPOSITORY"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag
+        id: tag
+        env:
+          RELEASE_SIGNERS: ${{ vars.RELEASE_SIGNERS }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          version=${tag#java-v}
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$tag is not java-v<X.Y.Z>"; exit 1
+          fi
+          if [[ $(git cat-file -t "refs/tags/$tag") != tag ]]; then
+            echo "::error::$tag is a lightweight tag; release tags are annotated"; exit 1
+          fi
+          for pom in pom.xml lumo-auth-java/pom.xml lumo-auth-spring-boot-starter/pom.xml; do
+            have=$(python3 -c 'import sys, xml.etree.ElementTree as E
+          r = E.parse(sys.argv[1]).getroot(); n = "{http://maven.apache.org/POM/4.0.0}"
+          v = r.find(n + "version")
+          print((v if v is not None else r.find(n + "parent").find(n + "version")).text)' "$pom")
+            if [[ $have != "$version" ]]; then
+              echo "::error::$pom says version $have, the tag says $version"; exit 1
+            fi
+          done
+          if [[ -n $RELEASE_SIGNERS ]]; then
+            printf '%s\n' "$RELEASE_SIGNERS" > "$RUNNER_TEMP/allowed_signers"
+            if ! git -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/allowed_signers" verify-tag "refs/tags/$tag"; then
+              echo "::error::$tag is not signed by a key in the RELEASE_SIGNERS variable"; exit 1
+            fi
+          else
+            echo "::warning::The RELEASE_SIGNERS variable is not set, so the tag signature was not checked"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # The contract suites skip here: sdk-contract is private. The release tool runs them before
+      # it creates the tag.
+      - name: Test
+        run: mvn -B -ntp verify
+
+      # Unsigned: the publish job signs. The resolver flags keep Maven's bookkeeping files out of
+      # the staged tree, which Central would reject (see the comment on the `central` profile).
+      - name: Stage the release files
+        run: |
+          mvn -B -ntp -P release -Dgpg.skip=true -DskipTests \
+            -Daether.priority.VersionsMetadataGeneratorFactory=NaN \
+            -Daether.priority.EnhancedLocalRepositoryManagerFactory=NaN \
+            -Daether.syncContext.named.factory=rwlock-local \
+            deploy -DaltDeploymentRepository="local-staging::file:$GITHUB_WORKSPACE/staging"
+
+      - name: Check the staged files
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          cd staging
+          expected=$(
+            {
+              echo "io/lumoauth/lumo-auth-parent/$VERSION/lumo-auth-parent-$VERSION.pom"
+              for a in lumo-auth-java lumo-auth-spring-boot-starter; do
+                for f in "$a-$VERSION.jar" "$a-$VERSION.pom" "$a-$VERSION-sources.jar" "$a-$VERSION-javadoc.jar"; do
+                  echo "io/lumoauth/$a/$VERSION/$f"
+                done
+              done
+            } | sort
+          )
+          found=$(find io -type f ! -name '*.md5' ! -name '*.sha1' | sort)
+          if [[ $found != "$expected" ]]; then
+            echo "::error::the staged files are not the expected nine (the parent POM, and four files for each artifact)"
+            diff <(echo "$expected") <(echo "$found") || true
+            exit 1
+          fi
+          for f in $found; do
+            [[ -f $f.md5 && -f $f.sha1 ]] || { echo "::error::$f has no .md5 or .sha1"; exit 1; }
+          done
+          starter=io/lumoauth/lumo-auth-spring-boot-starter/$VERSION/lumo-auth-spring-boot-starter-$VERSION.jar
+          n=$(unzip -l "$starter" | grep -cE 'META-INF/spring/org\.springframework\.boot\.autoconfigure\.AutoConfiguration\.imports|META-INF/spring-configuration-metadata\.json' || true)
+          if (( n != 2 )); then
+            echo "::error::the starter jar lacks AutoConfiguration.imports or spring-configuration-metadata.json"; exit 1
+          fi
+          {
+            echo "### Maven artifacts $VERSION"
+            echo '```'
+            sha256sum $found
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maven-staging
+          path: staging/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sign and publish to Maven Central
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: maven-central
+      url: https://central.sonatype.com/artifact/io.lumoauth/lumo-auth-java/${{ needs.build.outputs.version }}
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: maven-staging
+          path: staging
+
+      - name: Skip a version that Central already has
+        id: published
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          url=https://repo1.maven.org/maven2/io/lumoauth/lumo-auth-java/$VERSION/lumo-auth-java-$VERSION.pom
+          if curl -fsS -o /dev/null "$url"; then
+            echo "lumo-auth-java $VERSION is already on Maven Central"
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sign the files
+        if: steps.published.outputs.done != 'true'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          install -d -m 700 "$GNUPGHOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          key=$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" {print $10; exit}')
+          [[ -n $key ]] || { echo "::error::MAVEN_GPG_PRIVATE_KEY holds no secret key"; exit 1; }
+          cd staging
+          find io -type f ! -name '*.md5' ! -name '*.sha1' | while read -r f; do
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --local-user "$key" \
+              --armor --detach-sign --output "$f.asc" "$f" 3<<<"$GPG_PASSPHRASE"
+            gpg --batch --quiet --verify "$f.asc" "$f"
+          done
+          echo "signed $(find io -name '*.asc' | wc -l) files with key $key"
+          zip -qr "$RUNNER_TEMP/bundle.zip" io
+
+      # publishingType=AUTOMATIC: Central publishes once validation passes. The approval of this
+      # environment is the last check before that.
+      - name: Upload the bundle and wait until it is published
+        if: steps.published.outputs.done != 'true'
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          bearer=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w0)
+          echo "::add-mask::$bearer"
+          api() {
+            curl -sS --fail-with-body -X POST \
+              --config <(printf 'header = "Authorization: Bearer %s"\n' "$bearer") \
+              "$@"
+          }
+          id=$(api -F "bundle=@$RUNNER_TEMP/bundle.zip" \
+            "https://central.sonatype.com/api/v1/publisher/upload?name=sdk-java-$VERSION&publishingType=AUTOMATIC")
+          echo "deployment $id"
+          for _ in $(seq 240); do
+            status=$(api "https://central.sonatype.com/api/v1/publisher/status?id=$id")
+            state=$(jq -r .deploymentState <<<"$status")
+            echo "deployment $id: $state"
+            case $state in
+              PUBLISHED) exit 0 ;;
+              FAILED) jq .errors <<<"$status"; echo "::error::Central rejected deployment $id"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "::error::deployment $id is not PUBLISHED after two hours; see https://central.sonatype.com/publishing/deployments"
+          exit 1

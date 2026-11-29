@@ -2,12 +2,20 @@ package io.lumoauth.spring;
 
 import io.lumoauth.jose.ClientAssertionSigner;
 import io.lumoauth.jose.DpopProofSigner;
+import io.lumoauth.errors.LumoAuthValidationException;
+import io.lumoauth.internal.Json;
 import io.lumoauth.jose.SigningKey;
+import io.lumoauth.model.Models;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 
 /**
- * The keys of the browser sign-in, read from {@code lumoauth.login.*}: the application's private key
- * ({@code private-key}, for {@code private_key_jwt} and signed request objects) and the DPoP key
- * ({@code dpop}, {@code dpop-private-key}). Either can be absent.
+ * The keys and request settings of the browser sign-in, read from {@code lumoauth.login.*}: the
+ * application's private key ({@code private-key}, for {@code private_key_jwt} and signed request
+ * objects), the DPoP key ({@code dpop}, {@code dpop-private-key}), the response mode and the RFC 9396
+ * authorization details ({@code authorization-details}). Each can be absent.
  */
 public final class LumoAuthLoginKeys {
 
@@ -15,8 +23,18 @@ public final class LumoAuthLoginKeys {
     private final DpopProofSigner dpop;
     private final boolean signRequests;
     private final String responseMode;
+    private final List<Map<String, Object>> authorizationDetails;
 
     public LumoAuthLoginKeys(SigningKey clientKey, DpopProofSigner dpop, boolean signRequests, String responseMode) {
+        this(clientKey, dpop, signRequests, responseMode, null);
+    }
+
+    /**
+     * @param authorizationDetails RFC 9396 authorization details for each sign-in (objects with a non-empty
+     *                             {@code type}), or null
+     */
+    public LumoAuthLoginKeys(SigningKey clientKey, DpopProofSigner dpop, boolean signRequests, String responseMode,
+                             List<? extends Map<String, ?>> authorizationDetails) {
         if (signRequests && clientKey == null) {
             throw new IllegalStateException("lumoauth.login.sign-requests needs lumoauth.login.private-key");
         }
@@ -24,6 +42,7 @@ public final class LumoAuthLoginKeys {
         this.dpop = dpop;
         this.signRequests = signRequests;
         this.responseMode = responseMode == null || responseMode.isBlank() ? null : responseMode.strip();
+        this.authorizationDetails = Models.authorizationDetails(authorizationDetails);
     }
 
     /** The keys that the properties name. */
@@ -33,7 +52,27 @@ public final class LumoAuthLoginKeys {
         DpopProofSigner dpop = !login.isDpop() ? null
             : login.getDpopPrivateKey() == null || login.getDpopPrivateKey().isBlank() ? DpopProofSigner.generate()
             : DpopProofSigner.fromPem(login.getDpopPrivateKey());
-        return new LumoAuthLoginKeys(key, dpop, login.isSignRequests(), login.getResponseMode());
+        return new LumoAuthLoginKeys(key, dpop, login.isSignRequests(), login.getResponseMode(),
+            authorizationDetails(login.getAuthorizationDetails()));
+    }
+
+    /** {@code lumoauth.login.authorization-details}: a JSON array of objects, each with a non-empty {@code type}. */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> authorizationDetails(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        String rule = "lumoauth.login.authorization-details must be a JSON array of objects, each with a non-empty \"type\"";
+        Object value = Json.toValue(Json.tryParse(json.getBytes(StandardCharsets.UTF_8)));
+        if (!(value instanceof List<?> list) || !list.stream().allMatch(Map.class::isInstance)) {
+            throw new IllegalStateException(rule);
+        }
+        try {
+            return Models.authorizationDetails((List<Map<String, Object>>) list);
+        } catch (LumoAuthValidationException e) {
+            // No cause: the message that names the property is the root of the start failure.
+            throw new IllegalStateException(rule);
+        }
     }
 
     /** The application's key, or null. */
@@ -54,6 +93,11 @@ public final class LumoAuthLoginKeys {
     /** Whether authorization requests are signed (JAR). */
     public boolean signRequests() {
         return signRequests;
+    }
+
+    /** The RFC 9396 authorization details of each sign-in; empty for none. */
+    public List<Map<String, Object>> authorizationDetails() {
+        return authorizationDetails;
     }
 
     /** The response mode of the authorization request, or null. */
