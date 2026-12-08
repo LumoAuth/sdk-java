@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.errors.LumoAuthBudgetExceededException;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthPermissionDeniedException;
+import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.jose.ClientAssertionSigner;
 import io.lumoauth.jose.DpopProofSigner;
 import io.lumoauth.model.AgentAskResult;
@@ -14,10 +15,13 @@ import io.lumoauth.model.AgentBudget;
 import io.lumoauth.model.AgentIdentity;
 import io.lumoauth.model.AgentMcpToolDecision;
 import io.lumoauth.model.AgentRegistration;
+import io.lumoauth.model.RedeemWorkloadGrantRequest;
 import io.lumoauth.model.RegisterAgentRequest;
 import io.lumoauth.model.TokenResponse;
 import io.lumoauth.model.UsageReportResult;
 import io.lumoauth.model.UserInfo;
+import io.lumoauth.model.WorkloadGrant;
+import io.lumoauth.model.WorkloadGrantRequest;
 import io.lumoauth.resources.AgentsResource;
 import io.lumoauth.resources.ApprovalsResource;
 import io.lumoauth.resources.DelegationResource;
@@ -460,6 +464,69 @@ public final class LumoAgent implements ConfidentialClient {
      */
     public AgentMcpToolDecision authorizeMcpTool(String serverId, String tool) {
         return client.agents().authorizeMcpTool(serverId, tool);
+    }
+
+    // ── Workload Authorization Grant ──────────────────────────────────
+
+    /** {@link #requestWorkloadGrant(String, List)} for every scope that is listed for the authorization server. */
+    public WorkloadGrant requestWorkloadGrant(String audience) {
+        return requestWorkloadGrant(audience, List.of());
+    }
+
+    /**
+     * Asks LumoAuth for a grant that names this agent at another authorization server. The organization
+     * lists that server under Agents › Agent platforms and names the agents that get a grant for it.
+     * Present the grant at the server's token endpoint to get an access token there:
+     *
+     * <pre>{@code
+     * WorkloadGrant grant = agent.requestWorkloadGrant("https://auth.tickets.example");
+     * TokenResponse token = agent.redeemWorkloadGrant(RedeemWorkloadGrantRequest
+     *     .of(grant, "https://tickets.example/mcp").tokenEndpoint("https://auth.tickets.example/oauth/token"));
+     * }</pre>
+     *
+     * <p>The agent signs in first when it holds no token. Use the token that the agent gets without
+     * scopes: LumoAuth refuses a scope-narrowed agent token here. When the agent's token is DPoP-bound
+     * the request carries a proof of its key. A grant is valid for a few minutes and works once, so
+     * request one each time a token is needed: the agent keeps none.
+     *
+     * @param audience the issuer identifier of the other authorization server, exactly as it is listed
+     *                 (a trailing slash counts)
+     * @param scopes   some of the scopes that are listed for that server; null or empty for all of them
+     * @throws LumoAuthValidationException an empty audience (before any request)
+     * @throws io.lumoauth.errors.LumoAuthApiException LumoAuth refused ({@code invalid_target},
+     *                                     {@code invalid_scope}, {@code invalid_grant},
+     *                                     {@code budget_exceeded}), or the agent could not sign in
+     */
+    public WorkloadGrant requestWorkloadGrant(String audience, List<String> scopes) {
+        if (audience == null || audience.isBlank()) {
+            throw new LumoAuthValidationException("audience is required: the issuer identifier of the authorization server");
+        }
+        String token = accessToken();
+        WorkloadGrantRequest request = WorkloadGrantRequest.of(token, audience).scopes(scopes);
+        // A DPoP-bound agent token is accepted only with a proof of its key; a bearer token needs none.
+        return client.auth().requestWorkloadGrant("DPoP".equalsIgnoreCase(tokenType) ? request : request.withoutDpopProof());
+    }
+
+    /** {@link #redeemWorkloadGrant(RedeemWorkloadGrantRequest)} at the token endpoint of this agent's own organization. */
+    public TokenResponse redeemWorkloadGrant(WorkloadGrant grant, String resource) {
+        return redeemWorkloadGrant(RedeemWorkloadGrantRequest.of(grant, resource));
+    }
+
+    /** {@link #redeemWorkloadGrant(WorkloadGrant, String)} for a grant that is held as a string. */
+    public TokenResponse redeemWorkloadGrant(String assertion, String resource) {
+        return redeemWorkloadGrant(RedeemWorkloadGrantRequest.of(assertion, resource));
+    }
+
+    /**
+     * Presents a grant at a token endpoint and gets an access token for the request's resource: the same
+     * call as {@link io.lumoauth.resources.AuthResource#redeemWorkloadGrant(RedeemWorkloadGrantRequest)}.
+     * The grant is the only credential, so the agent does not sign in for it. With a DPoP signer
+     * ({@link Builder#dpop}) the request carries a proof and the issued token is bound to the agent's key
+     * when the server supports DPoP: check {@link TokenResponse#tokenType()}. The answer never holds a
+     * refresh token.
+     */
+    public TokenResponse redeemWorkloadGrant(RedeemWorkloadGrantRequest params) {
+        return client.auth().redeemWorkloadGrant(params);
     }
 
     // ── Token Vault ───────────────────────────────────────────────────

@@ -1,5 +1,6 @@
 package io.lumoauth.resources;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.Routes;
 import io.lumoauth.aauth.Jwk;
 import io.lumoauth.errors.LumoAuthApiException;
@@ -24,15 +25,20 @@ import io.lumoauth.model.DeviceAuthorizationRequest;
 import io.lumoauth.model.IntrospectionResult;
 import io.lumoauth.model.Models;
 import io.lumoauth.model.PushedAuthorizationResponse;
+import io.lumoauth.model.RedeemWorkloadGrantRequest;
 import io.lumoauth.model.RefreshTokenRequest;
 import io.lumoauth.model.RevokeRequest;
 import io.lumoauth.model.TokenExchangeRequest;
 import io.lumoauth.model.TokenPollOptions;
 import io.lumoauth.model.TokenResponse;
 import io.lumoauth.model.UserInfo;
+import io.lumoauth.model.WorkloadGrant;
+import io.lumoauth.model.WorkloadGrantRequest;
 import io.lumoauth.verify.IssuerKeys;
 import io.lumoauth.verify.TokenVerificationException;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -42,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -76,6 +83,23 @@ public final class AuthResource {
     /** The {@code typ} of a signed request object (RFC 9101). */
     public static final String REQUEST_OBJECT_TYP = "oauth-authz-req+jwt";
 
+    // Workload Authorization Grant (draft-carleton-workload-authz-grant-02; sdk-contract/vectors/workload-grant.json).
+    /** The {@code grant_type} that presents a Workload Authorization Grant at a token endpoint (RFC 7523). */
+    public static final String JWT_BEARER_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+    /**
+     * RFC 8693 token type of a Workload Authorization Grant: the {@code requested_token_type} that asks
+     * LumoAuth for a grant, and the {@code issued_token_type} of the answer. It is never a subject or
+     * actor token type.
+     */
+    public static final String WORKLOAD_GRANT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:wag";
+    /** The {@code typ} header of a Workload Authorization Grant. */
+    public static final String WORKLOAD_GRANT_ASSERTION_TYPE = "oauth-wag+jwt";
+    /**
+     * The value that an authorization server lists in its metadata member
+     * {@code authorization_grant_profiles_supported} when it accepts Workload Authorization Grants.
+     */
+    public static final String WORKLOAD_GRANT_PROFILE = "urn:ietf:params:oauth:grant-profile:wag";
+
     /** The RFC 9396 parameter and claim. */
     public static final String AUTHORIZATION_DETAILS = "authorization_details";
     /** The algorithms that LumoAuth accepts for a request object. */
@@ -87,6 +111,9 @@ public final class AuthResource {
     public static final Duration MAX_REQUEST_OBJECT_LIFETIME = Duration.ofMinutes(10);
     /** The clock skew allowed for {@code exp} of a JARM response. */
     public static final Duration CLOCK_SKEW = Duration.ofSeconds(60);
+
+    /** The hosts that a caller-named token endpoint may use with {@code http://}. */
+    private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]");
 
     private final HttpTransport http;
     private volatile IssuerKeys issuerKeys;
@@ -230,6 +257,184 @@ public final class AuthResource {
             form.put("scope", Models.joinScopes(params.scopes()));
         }
         return tokenRequest(form, params.client());
+    }
+
+    // ── Workload Authorization Grant ──────────────────────────────────
+
+    /** {@link #requestWorkloadGrant(WorkloadGrantRequest)} for every scope that is listed for the authorization server. */
+    public WorkloadGrant requestWorkloadGrant(String subjectToken, String audience) {
+        return requestWorkloadGrant(WorkloadGrantRequest.of(subjectToken, audience));
+    }
+
+    /** {@link #requestWorkloadGrant(WorkloadGrantRequest)} for some of the scopes that are listed for the authorization server. */
+    public WorkloadGrant requestWorkloadGrant(String subjectToken, String audience, List<String> scopes) {
+        return requestWorkloadGrant(WorkloadGrantRequest.of(subjectToken, audience).scopes(scopes));
+    }
+
+    /**
+     * Asks LumoAuth for a Workload Authorization Grant for an agent. The organization is the agent's
+     * platform and LumoAuth its Workload Identity Provider: the answer is a short-lived signed statement
+     * that names the agent at one other authorization server. The agent presents it there
+     * ({@link #redeemWorkloadGrant(RedeemWorkloadGrantRequest)}) and gets an access token from that server.
+     *
+     * <p>The subject token is the agent's own access token. It is the credential of this call, so the SDK
+     * sends no client authentication, no API key and no {@code Authorization} header. The audience is the
+     * issuer identifier of the other authorization server, exactly as the organization lists it under
+     * Agents › Agent platforms (a trailing slash counts): the SDK sends it unchanged. Scopes ask for some
+     * of the scopes that are listed for that server; without them the grant carries all of them.
+     *
+     * <p>With a DPoP signer on the client the request carries a proof, as every token request does. An
+     * agent whose token is DPoP-bound needs it. {@code LumoAgent.requestWorkloadGrant} does all of this
+     * with the agent's own token.
+     *
+     * <pre>{@code
+     * WorkloadGrant grant = lumo.auth().requestWorkloadGrant(agentAccessToken, "https://auth.tickets.example");
+     * }</pre>
+     *
+     * @throws LumoAuthValidationException an empty token or audience (before any request), or an answer
+     *                                     that is not a grant
+     * @throws LumoAuthApiException        LumoAuth refused: {@code invalid_target} (the server is not listed,
+     *                                     or the agent is not named for it), {@code invalid_scope},
+     *                                     {@code invalid_grant}, {@code budget_exceeded}
+     */
+    public WorkloadGrant requestWorkloadGrant(WorkloadGrantRequest params) {
+        if (params == null || isBlank(params.subjectToken())) {
+            throw new LumoAuthValidationException("subjectToken is required: the agent's own access token");
+        }
+        if (isBlank(params.audience())) {
+            throw new LumoAuthValidationException("audience is required: the issuer identifier of the authorization server");
+        }
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("grant_type", GRANT_TYPE_TOKEN_EXCHANGE);
+        form.put("requested_token_type", WORKLOAD_GRANT_TOKEN_TYPE);
+        form.put("audience", params.audience());
+        form.put("subject_token", params.subjectToken());
+        form.put("subject_token_type", isBlank(params.subjectTokenType()) ? TOKEN_TYPE_ACCESS_TOKEN : params.subjectTokenType());
+        putIfPresent(form, "scope", grantScope(params.scopes()));
+        ApiRequest request = ApiRequest.empty().withForm(form).noCredentials();
+        if (params.dpopProof()) {
+            request.dpopProof();
+        }
+        JsonNode answer = http.callNode(Routes.OAUTH_TOKEN, null, request);
+        JsonNode grant = answer == null ? null : answer.get("access_token");
+        JsonNode issued = answer == null ? null : answer.get("issued_token_type");
+        if (grant == null || !grant.isTextual() || grant.textValue().isBlank()
+            || issued == null || !issued.isTextual() || !WORKLOAD_GRANT_TOKEN_TYPE.equals(issued.textValue())) {
+            // A token of another type is never handed out as a grant.
+            throw new LumoAuthValidationException(
+                "unexpected answer to a Workload Authorization Grant request: no grant of type " + WORKLOAD_GRANT_TOKEN_TYPE);
+        }
+        JsonNode expiresIn = answer.get("expires_in");
+        JsonNode scope = answer.get("scope");
+        return new WorkloadGrant(grant.textValue(),
+            expiresIn != null && expiresIn.isNumber() ? Integer.valueOf(expiresIn.intValue()) : null,
+            scope != null && scope.isTextual() ? scope.textValue() : null,
+            params.audience());
+    }
+
+    /** {@link #redeemWorkloadGrant(RedeemWorkloadGrantRequest)} at the token endpoint of the client's own organization. */
+    public TokenResponse redeemWorkloadGrant(String assertion, String resource) {
+        return redeemWorkloadGrant(RedeemWorkloadGrantRequest.of(assertion, resource));
+    }
+
+    /** {@link #redeemWorkloadGrant(String, String)} with the answer of {@link #requestWorkloadGrant} in place of the string. */
+    public TokenResponse redeemWorkloadGrant(WorkloadGrant grant, String resource) {
+        return redeemWorkloadGrant(RedeemWorkloadGrantRequest.of(grant, resource));
+    }
+
+    /**
+     * Presents a Workload Authorization Grant at a token endpoint and gets an access token for one
+     * resource (RFC 8707): the API or MCP server that the token is for. Scopes narrow what the
+     * authorization server would give.
+     *
+     * <p>Without {@link RedeemWorkloadGrantRequest#tokenEndpoint(String)} the grant goes to the token
+     * endpoint of the organization that this client is configured for: use that when the organization
+     * registered the agent's platform. With it the grant goes to that URL and to no other address: the
+     * token endpoint of the authorization server that the grant was requested for. The SDK checks the URL
+     * first (absolute {@code https://} in lower case, no fragment, no {@code user:password@}, no white
+     * space; {@code http://} only for localhost, 127.0.0.1 and [::1]), sends none of the client's own
+     * headers there, and does not follow a redirect.
+     *
+     * <p>The grant is the only credential of this call. The SDK sends no client ID, no secret, no client
+     * assertion, no API key and no {@code Authorization} header, also when the client has them. With a
+     * DPoP signer on the client the request carries a proof for the endpoint it goes to, and the issued
+     * token is bound to the key when the server supports DPoP (check {@link TokenResponse#tokenType()}).
+     * A grant works once, and the answer never holds a refresh token: request a new grant when the access
+     * token expires. The SDK does not retry a refused grant.
+     *
+     * <pre>{@code
+     * TokenResponse token = lumo.auth().redeemWorkloadGrant(RedeemWorkloadGrantRequest
+     *     .of(grant, "https://tickets.example/mcp").tokenEndpoint("https://auth.tickets.example/oauth/token"));
+     * }</pre>
+     *
+     * @throws LumoAuthValidationException an empty grant or resource, or a token endpoint that is not an
+     *                                     acceptable URL (all before any request)
+     * @throws LumoAuthApiException        the authorization server refused the grant; a redirect answer of a
+     *                                     token endpoint that the caller named
+     */
+    public TokenResponse redeemWorkloadGrant(RedeemWorkloadGrantRequest params) {
+        if (params == null || isBlank(params.assertion())) {
+            throw new LumoAuthValidationException("assertion is required: the Workload Authorization Grant");
+        }
+        if (isBlank(params.resource())) {
+            throw new LumoAuthValidationException("resource is required: the one API or MCP server the token is for");
+        }
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("grant_type", JWT_BEARER_GRANT);
+        form.put("assertion", params.assertion());
+        form.put("resource", params.resource());
+        putIfPresent(form, "scope", grantScope(params.scopes()));
+        ApiRequest request = ApiRequest.empty().withForm(form).noCredentials().dpopProof();
+        TokenResponse token;
+        if (params.tokenEndpoint() == null) {
+            token = http.call(Routes.OAUTH_TOKEN, null, request, TokenResponse.class);
+        } else {
+            // Another authorization server: this URL and no other (a redirect is an error, not a second
+            // request with the grant).
+            token = http.send("POST", externalTokenEndpoint(params.tokenEndpoint()), request.external(), TokenResponse.class);
+        }
+        if (token == null || isBlank(token.accessToken())) {
+            throw new LumoAuthValidationException("the token endpoint returned no access_token");
+        }
+        return token;
+    }
+
+    /** The scopes of a grant call as one value, in the caller's order; null for none. */
+    private static String grantScope(List<String> scopes) {
+        List<String> named = scopes == null ? List.of()
+            : scopes.stream().filter(scope -> scope != null && !scope.isEmpty()).toList();
+        return named.isEmpty() ? null : String.join(" ", named);
+    }
+
+    /**
+     * Checks a token endpoint that the caller names for a grant. A grant is a credential, so it goes only
+     * to an absolute https URL (http for localhost, 127.0.0.1 and [::1]) without a fragment, without user
+     * information and without white space or control characters, with its scheme in lower case. The URL
+     * is refused, never repaired: it is not trimmed and its scheme is not rewritten.
+     */
+    private static String externalTokenEndpoint(String url) {
+        // The raw string first: a parser may drop or encode what is checked here.
+        boolean clean = (url.startsWith("https://") || url.startsWith("http://"))
+            && url.chars().noneMatch(c -> c <= 0x20 || c == 0x7F);
+        URI uri = null;
+        if (clean) {
+            try {
+                uri = new URI(url);
+            } catch (URISyntaxException e) {
+                // refused below
+            }
+        }
+        String host = uri == null || uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (host.isEmpty()
+            || url.startsWith("http://") && !LOOPBACK_HOSTS.contains(host)
+            || uri.getRawUserInfo() != null
+            || url.indexOf('#') >= 0) {
+            // The message does not repeat the URL: user information in it is a secret.
+            throw new LumoAuthValidationException("tokenEndpoint must be an absolute https:// URL (the scheme in lower "
+                + "case) without a fragment, without user information and without white space (http:// only for "
+                + "localhost, 127.0.0.1 and [::1])");
+        }
+        return url;
     }
 
     /** Invalidates an access or refresh token. Revoking a refresh token also invalidates the tokens derived from it. */

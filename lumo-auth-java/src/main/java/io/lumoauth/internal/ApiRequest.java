@@ -21,6 +21,8 @@ public final class ApiRequest {
     private final Map<String, String> query = new LinkedHashMap<>();
     private final Map<String, String> headers = new LinkedHashMap<>();
     private boolean noAuth;
+    private boolean noCredentials;
+    private boolean external;
     private boolean dpopProof;
     private BiConsumer<Map<String, String>, Map<String, String>> authenticator;
     private Duration timeout;
@@ -76,6 +78,28 @@ public final class ApiRequest {
     }
 
     /**
+     * Sends no credential of the client at all: {@link #noAuth()}, and an {@code Authorization} or
+     * {@code X-API-Key} header that the client was configured with is left out too. For a request whose
+     * only credential is in its form body (a Workload Authorization Grant, or the token that asks for one).
+     */
+    public ApiRequest noCredentials() {
+        this.noAuth = true;
+        this.noCredentials = true;
+        return this;
+    }
+
+    /**
+     * Marks a request to an absolute URL that the caller names, outside the configured LumoAuth host.
+     * None of the headers that the client was configured with are sent. A redirect is never followed,
+     * whatever the HTTP client's own policy is: the 3xx answer is then an API error, so the body is not
+     * sent to another address.
+     */
+    public ApiRequest external() {
+        this.external = true;
+        return this;
+    }
+
+    /**
      * Asks for a DPoP proof without an access token when the transport has a DPoP signer: for the
      * token, PAR and attestation endpoints, where the proof binds what is issued to the key.
      */
@@ -121,6 +145,14 @@ public final class ApiRequest {
 
     boolean isNoAuth() {
         return noAuth;
+    }
+
+    boolean isNoCredentials() {
+        return noCredentials;
+    }
+
+    boolean isExternal() {
+        return external;
     }
 
     BiConsumer<Map<String, String>, Map<String, String>> authenticatorValue() {

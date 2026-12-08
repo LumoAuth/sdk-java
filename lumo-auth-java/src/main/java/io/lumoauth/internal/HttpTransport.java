@@ -119,6 +119,8 @@ public final class HttpTransport {
     private final Map<String, String> headers;
     private final String userAgent;
     private final DpopProofSigner dpop;
+    /** The HTTP client's twin that follows no redirect; built for the first request that needs it. */
+    private volatile HttpClient noRedirectClient;
 
     public HttpTransport(Config cfg) {
         this.customDomain = normalizeCustomDomain(cfg.customDomain());
@@ -450,7 +452,11 @@ public final class HttpTransport {
         if (contentType != null) {
             builder.header("Content-Type", contentType);
         }
-        Map<String, String> merged = new LinkedHashMap<>(headers);
+        // The client's own headers: none for another server, and no credential where the request says so.
+        Map<String, String> merged = new LinkedHashMap<>(req.isExternal() ? Map.of() : headers);
+        if (req.isNoCredentials()) {
+            merged.keySet().removeIf(HttpTransport::isCredentialHeader);
+        }
         merged.putAll(attemptHeaders);
         final boolean hasBodyType = contentType != null;
         merged.forEach((k, v) -> {
@@ -466,7 +472,8 @@ public final class HttpTransport {
         }
 
         try {
-            return new Attempt(httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray()), proofSent);
+            HttpClient client = req.isExternal() ? noRedirectClient() : httpClient;
+            return new Attempt(client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray()), proofSent);
         } catch (IOException e) {
             throw new LumoAuthNetworkException("request to " + target + " failed: " + e.getMessage(), e);
         } catch (InterruptedException e) {
@@ -499,7 +506,7 @@ public final class HttpTransport {
             return null;
         }
         for (String name : present.keySet()) {
-            if (name.equalsIgnoreCase("Authorization") || name.equalsIgnoreCase("X-API-Key")) {
+            if (isCredentialHeader(name)) {
                 return null;
             }
         }
@@ -518,6 +525,41 @@ public final class HttpTransport {
             builder.setHeader("X-API-Key", apiKey);
         }
         return null;
+    }
+
+    private static boolean isCredentialHeader(String name) {
+        return name.equalsIgnoreCase("Authorization") || name.equalsIgnoreCase("X-API-Key");
+    }
+
+    /**
+     * The HTTP client for a request that must not be sent on to another address. The SDK's own client
+     * follows no redirect. A client that the caller supplied may: java.net.http has no policy per request,
+     * so such a request goes through a twin with the same TLS, proxy, timeout and executor settings that
+     * follows none. The caller's client and its other requests are not changed.
+     */
+    private HttpClient noRedirectClient() {
+        if (httpClient.followRedirects() == HttpClient.Redirect.NEVER) {
+            return httpClient;
+        }
+        HttpClient twin = noRedirectClient;
+        if (twin == null) {
+            synchronized (this) {
+                twin = noRedirectClient;
+                if (twin == null) {
+                    HttpClient.Builder builder = HttpClient.newBuilder()
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .version(httpClient.version())
+                        .sslContext(httpClient.sslContext())
+                        .sslParameters(httpClient.sslParameters());
+                    builder.connectTimeout(httpClient.connectTimeout().orElse(timeout));
+                    httpClient.proxy().ifPresent(builder::proxy);
+                    httpClient.executor().ifPresent(builder::executor);
+                    twin = builder.build();
+                    noRedirectClient = twin;
+                }
+            }
+        }
+        return twin;
     }
 
     // ── Error mapping ─────────────────────────────────────────────────

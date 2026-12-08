@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **New:** Workload Authorization Grant. `agent.requestWorkloadGrant(audience[, scopes])` asks LumoAuth
+  for a grant that names the agent at another authorization server, and
+  `agent.redeemWorkloadGrant(RedeemWorkloadGrantRequest.of(grant, resource).tokenEndpoint(url))`
+  presents it there for an access token. The same calls are on `lumo.auth()`:
+  `requestWorkloadGrant(subjectToken, audience[, scopes])` takes the agent's access token, and
+  `redeemWorkloadGrant(grant, resource)` sends the grant to the token endpoint of your own
+  organization. The grant is the only credential of a redeem call: the SDK sends no client ID, no
+  secret, no API key and no `Authorization` header with it. It sends the grant to a named token
+  endpoint only when the URL starts with `https://` (`http://` for localhost) and has no fragment,
+  no `user:password@` part and no white space, and it does not follow a redirect there. New records `WorkloadGrant`, `WorkloadGrantRequest` and `RedeemWorkloadGrantRequest`, and
+  the constants `AuthResource.WORKLOAD_GRANT_TOKEN_TYPE`, `WORKLOAD_GRANT_ASSERTION_TYPE`,
+  `WORKLOAD_GRANT_PROFILE` and `JWT_BEARER_GRANT`. See
+  [Get a token from another authorization server](README.md#get-a-token-from-another-authorization-server-workload-authorization-grant).
 - **New:** RFC 9396 authorization details in the user sign-in calls.
   `AuthorizationUrlRequest.Builder.authorizationDetails(list)` puts them in the authorization URL and
   the pushed request (as JSON) and in a signed request object (as an array claim; an

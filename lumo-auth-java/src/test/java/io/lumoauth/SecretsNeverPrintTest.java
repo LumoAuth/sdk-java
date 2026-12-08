@@ -141,6 +141,24 @@ class SecretsNeverPrintTest {
     }
 
     @Test
+    void workloadGrantsPrintNoSecret() {
+        io.lumoauth.model.WorkloadGrant grant = new io.lumoauth.model.WorkloadGrant(S + "grant", 300, "tickets:read",
+            "https://auth.tickets.example");
+        assertNoSecret(grant);
+        assertThat(grant.toString()).contains("grant=present", "expiresIn=300", "scope=tickets:read", "audience=https://auth.tickets.example");
+        assertNoSecret(io.lumoauth.model.WorkloadGrantRequest.of(S + "subject", "https://auth.tickets.example").scopes("tickets:read"));
+        assertNoSecret(io.lumoauth.model.RedeemWorkloadGrantRequest.of(S + "grant", "https://tickets.example/mcp")
+            .tokenEndpoint("https://auth.tickets.example/oauth/token"));
+        assertNoSecret(io.lumoauth.model.RedeemWorkloadGrantRequest.of(grant, "https://tickets.example/mcp"));
+        // A URL with user information is refused when it is used, and it is not printed either.
+        assertNoSecret(io.lumoauth.model.RedeemWorkloadGrantRequest.of("g", "https://tickets.example/mcp")
+            .tokenEndpoint("https://user:" + S + "password@auth.tickets.example/oauth/token"));
+        assertThat(io.lumoauth.model.RedeemWorkloadGrantRequest.of("g", "https://tickets.example/mcp")
+            .tokenEndpoint("https://auth.tickets.example/oauth/token").toString())
+            .contains("assertion=present", "tokenEndpoint=https://auth.tickets.example/oauth/token");
+    }
+
+    @Test
     void recordsWithSecretsStillCompareByValue() {
         // Only toString changed: the components and equality are the generated ones.
         TokenResponse a = new TokenResponse("A", "R", null, "Bearer", 60, "s", null);

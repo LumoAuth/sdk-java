@@ -68,6 +68,7 @@ if (lumo.permissions().check("invoice.approve")) {
   - [Use the Token Vault](#use-the-token-vault)
   - [Attest a workload](#attest-a-workload)
   - [Get a token for an MCP server](#get-a-token-for-an-mcp-server)
+  - [Get a token from another authorization server (Workload Authorization Grant)](#get-a-token-from-another-authorization-server-workload-authorization-grant)
   - [Verify requests from personal agents](#verify-requests-from-personal-agents)
   - [Give an agent a cryptographic identity (AAuth)](#aauth-cryptographic-agent-identity)
   - [Verify AAuth tokens on a resource server](#verify-aauth-tokens-on-a-resource-server)
@@ -1267,6 +1268,43 @@ On both calls a deny is an answer, not an error. The result has `allowed() == fa
 
 The SDK checks the input before it sends anything. The server ID and the tool must not be empty, and they must not contain `/`, `:`, `#` or `*`. A tool name has at most 80 characters. When a check fails, the SDK throws `LumoAuthValidationException`.
 
+### Get a token from another authorization server (Workload Authorization Grant)
+
+An agent often needs a token from an authorization server that is not its own, for example the one in front of a partner's MCP server. With a [Workload Authorization Grant](https://docs.lumoauth.dev/agents/workload-authorization-grant) the agent needs no client registration and no secret there. LumoAuth signs a short statement that names the agent, the grant. The other authorization server trusts your organization and gives the agent an access token for the grant.
+
+The agent makes two calls:
+
+```java
+LumoAgent agent = LumoAgent.fromEnvironment();
+
+// 1. Ask LumoAuth for a grant for that authorization server
+WorkloadGrant grant = agent.requestWorkloadGrant("https://auth.tickets.example");
+
+// 2. Present the grant there and get an access token for one resource
+TokenResponse token = agent.redeemWorkloadGrant(RedeemWorkloadGrantRequest
+    .of(grant, "https://tickets.example/mcp")
+    .tokenEndpoint("https://auth.tickets.example/oauth/token"));
+String accessToken = token.accessToken();
+```
+
+Before the first call works, an administrator does two things in the portal under **AI Agents → Agents → Agent platforms**: lists the authorization server with the agents that get a grant for it, and switches **Issue grants for your own agents** on.
+
+The argument of `requestWorkloadGrant` is the issuer identifier of the other authorization server. Pass it exactly as it is listed in the portal. A trailing slash counts. `requestWorkloadGrant(audience, scopes)` asks for some of the scopes that are listed for that server. Without scopes the grant carries all of them. The call returns a `WorkloadGrant` with `grant()`, `expiresIn()`, `scope()` and `audience()`.
+
+`redeemWorkloadGrant` sends the grant with one resource, the API or MCP server that the token is for. The grant is the only credential of this call. The SDK sends no client ID, no secret and no API key with it. `tokenEndpoint(...)` is the token endpoint of the other authorization server, an absolute `https://` URL. The SDK sends the grant to that URL only, and it does not follow a redirect. It checks the URL before it sends anything. A URL that does not start with `https://` in lower case, or that has a fragment, a `user:password@` part or white space, throws `LumoAuthValidationException`. `http://` is accepted only for `localhost`, `127.0.0.1` and `[::1]`. Without `tokenEndpoint(...)` the grant goes to the token endpoint of your own organization. `.scopes(...)` narrows what the other server would give.
+
+A grant is valid for a few minutes and works once. The answer never holds a refresh token. When the access token expires, request a new grant and redeem it.
+
+Three things to know:
+
+- Use the agent's normal token. LumoAuth refuses a grant request that comes with a scope-narrowed agent token (`LumoAgent.builder().scopes(...)` or `authenticate(scopes...)`).
+- An agent with a DPoP signer (`LumoAgent.builder().dpop(...)`) sends a DPoP proof with both calls, and the access token is bound to the agent's key when the other server supports DPoP. Check `token.tokenType()`. When it is `DPoP`, send the token as `Authorization: DPoP <token>` with a proof from `agent.dpop().createProof(method, url, token.accessToken(), null)` in the `DPoP` header.
+- LumoAuth answers `invalid_target` when the authorization server is not listed or the agent is not named for it, and `invalid_scope` for a scope that is not listed. Both throw `LumoAuthApiException` with that `code()`.
+
+On a plain client the same calls are `lumo.auth().requestWorkloadGrant(subjectToken, audience)`, which takes the agent's access token, and `lumo.auth().redeemWorkloadGrant(grant, resource)`. `WorkloadGrantRequest` and `RedeemWorkloadGrantRequest` carry the options.
+
+**Your organization as the authorization server.** When your organization accepts the agents of another platform (the platform is registered under **AI Agents → Agents → Agent platforms**), an agent of that platform redeems its grant at your token endpoint. With this SDK that is `lumo.auth().redeemWorkloadGrant(grant, resource)` on a client that is configured for your organization, without `tokenEndpoint(...)`.
+
 ### Verify requests from personal agents
 
 A personal agent is an AI assistant that calls your API for one person. It sends a `Poppy-Session` header with each request (Personal Agent Protocol). `lumo.poppy()` asks LumoAuth to verify that header. The answer names the personal agent, its user and its Session, and it names the account when the request carries an access token.
@@ -1674,6 +1712,8 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `clientCredentials(ClientAuthentication, scopes[, resource])` | The same with any client authentication, optionally for one API |
 | `exchangeCode(CodeExchangeRequest, ClientAuthentication)` | Exchange a code with any client authentication |
 | `tokenExchange(TokenExchangeRequest)` | RFC 8693 token exchange |
+| `requestWorkloadGrant(subjectToken, audience[, scopes])`, `requestWorkloadGrant(WorkloadGrantRequest)` | Ask LumoAuth for a Workload Authorization Grant that names an agent at another authorization server |
+| `redeemWorkloadGrant(grant, resource)`, `redeemWorkloadGrant(RedeemWorkloadGrantRequest)` | Present a grant at a token endpoint and get an access token; the grant is the only credential |
 | `revoke(RevokeRequest)` | Revoke a token |
 | `userinfo([accessToken])` | Read the OpenID Connect UserInfo |
 | `deviceAuthorization(DeviceAuthorizationRequest)`, `pollDeviceToken(deviceCode, TokenPollOptions)` | The device flow (RFC 8628) |
@@ -1700,6 +1740,8 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `listConnections()`, `getConnectionToken(connectionId[, userId])` | Token Vault | agent |
 | `attest(agentId, attestationToken, scopes...)` | Workload attestation | none (the workload's OIDC token) |
 | `LumoAgent.clientAuthentication()`, `createClientAssertion()` | The agent's client authentication, a new assertion | agent |
+| `LumoAgent.requestWorkloadGrant(audience[, scopes])` | A Workload Authorization Grant for this agent at another authorization server | agent |
+| `LumoAgent.redeemWorkloadGrant(grant, resource)`, `redeemWorkloadGrant(RedeemWorkloadGrantRequest)` | An access token for a grant, from your organization or from the token endpoint that you name | none (the grant) |
 
 ### `lumo.approvals()`
 
