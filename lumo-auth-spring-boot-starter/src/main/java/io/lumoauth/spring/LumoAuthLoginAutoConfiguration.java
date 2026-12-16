@@ -25,6 +25,7 @@ import org.springframework.security.oauth2.client.registration.ClientRegistratio
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestResolver;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.oidc.IdTokenClaimNames;
@@ -47,7 +48,8 @@ import java.util.Map;
  *   <li>a default {@link SecurityFilterChain} that requires sign-in everywhere
  *       except {@code lumoauth.login.permit-all} and accepts LumoAuth bearer
  *       tokens when the introspector is present. Its sign-out ({@code POST /logout})
- *       also ends the LumoAuth session (OpenID Connect RP-initiated logout) unless
+ *       revokes the tokens of the sign-in ({@link LumoAuthTokenRevocationLogoutHandler}) and also ends the
+ *       LumoAuth session (OpenID Connect RP-initiated logout) unless
  *       {@code lumoauth.login.rp-initiated-logout=false}. It backs off when the app
  *       defines its own chain, or {@code lumoauth.login.default-filter-chain=false}.</li>
  *   <li>with {@code lumoauth.login.use-par=true}, a {@link LumoAuthPushedAuthorizationRequestResolver} bean
@@ -111,6 +113,18 @@ public class LumoAuthLoginAutoConfiguration {
     @ConditionalOnMissingBean(LumoAuthLoginKeys.class)
     public LumoAuthLoginKeys lumoAuthLoginKeys(LumoAuthProperties props) {
         return LumoAuthLoginKeys.from(props.getLogin());
+    }
+
+    /**
+     * Revokes the tokens of the sign-in at sign-out. The starter's chain uses it; an app with its own filter chain
+     * adds it with {@code http.logout(logout -> logout.addLogoutHandler(handler))}.
+     */
+    @Bean
+    @ConditionalOnMissingBean(LumoAuthTokenRevocationLogoutHandler.class)
+    public LumoAuthTokenRevocationLogoutHandler lumoAuthTokenRevocationLogoutHandler(
+        ObjectProvider<LumoAuth> lumo, ObjectProvider<OAuth2AuthorizedClientRepository> repositories, LumoAuthLoginKeys keys,
+        LumoAuthProperties props) {
+        return new LumoAuthTokenRevocationLogoutHandler(lumo, repositories, keys, props.getLogin().getRegistrationId());
     }
 
     /**
@@ -257,6 +271,7 @@ public class LumoAuthLoginAutoConfiguration {
                                                            ObjectProvider<ClientRegistrationRepository> registrations,
                                                            ObjectProvider<LumoAuthPushedAuthorizationRequestResolver> parResolver,
                                                            ObjectProvider<LumoAuthLoginKeys> loginKeys,
+                                                           ObjectProvider<LumoAuthTokenRevocationLogoutHandler> revocation,
                                                            ObjectProvider<LumoAuth> lumo) throws Exception {
         LumoAuthProperties.Login login = props.getLogin();
         RequestMatcher[] permitAll = login.getPermitAll().stream()
@@ -295,6 +310,11 @@ public class LumoAuthLoginAutoConfiguration {
         ClientRegistrationRepository repository = registrations.getIfAvailable();
         // A Customizer<HttpSecurity> bean of the app has already run here. It may have turned sign-out off:
         // calling http.logout() would turn it on again.
+        LumoAuthTokenRevocationLogoutHandler revoke = revocation.getIfAvailable();
+        if (revoke != null && signOutIsOn(http)) {
+            // Also without RP-initiated logout: the app drops the tokens either way.
+            http.logout(logout -> logout.addLogoutHandler(revoke));
+        }
         if (login.isRpInitiatedLogout() && repository != null && signOutIsOn(http)) {
             http.logout(logout -> logout.defaultLogoutSuccessHandlerFor(endSessionHandler(repository, login), AnyRequestMatcher.INSTANCE));
         }

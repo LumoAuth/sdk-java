@@ -30,6 +30,8 @@ class AuthorizationCodeFlowTest {
         assertThat(login.returnTo()).isEqualTo("/dashboard");
         assertThat(flow.start("//evil.com").returnTo()).isEqualTo("/");
         assertThat(flow.start("https://evil.com").returnTo()).isEqualTo("/");
+        assertThat(flow.start("/\\evil.com").returnTo()).isEqualTo("/");
+        assertThat(flow.start("/\t/evil.com").returnTo()).isEqualTo("/");
 
         server.on("/orgs/acme/api/v1/oauth/token", Reply.json(Map.of("access_token", "A", "refresh_token", "R", "expires_in", 60)));
         server.on("/orgs/acme/api/v1/oauth/userinfo", Reply.json(Map.of("sub", "u1", "email", "ada@acme.com")));

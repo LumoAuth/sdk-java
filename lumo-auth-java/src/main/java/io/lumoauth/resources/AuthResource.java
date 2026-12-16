@@ -451,6 +451,29 @@ public final class AuthResource {
         http.callNode(Routes.OAUTH_REVOKE, null, ApiRequest.empty().withForm(form).noAuth());
     }
 
+    /** {@link #revoke(RevokeRequest, ClientAuthentication, Duration)} with the client's own timeout. */
+    public void revoke(RevokeRequest params, ClientAuthentication client) {
+        revoke(params, client, null);
+    }
+
+    /**
+     * Invalidates a token as {@link #revoke(RevokeRequest)} does, with any client authentication, for example
+     * {@code private_key_jwt}. The client ID and the secret of {@code params} are not used.
+     *
+     * @param timeout how long to wait at most, for example 5 seconds in a sign-out; null for the client's own timeout
+     */
+    public void revoke(RevokeRequest params, ClientAuthentication client, Duration timeout) {
+        if (isBlank(params.token())) {
+            throw new LumoAuthValidationException("token is required to revoke");
+        }
+        requireClient(client);
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("token", params.token());
+        putIfPresent(form, "token_type_hint", params.tokenTypeHint());
+        ApiRequest request = authenticated(ApiRequest.empty().withForm(form), client).noAuth();
+        http.callNode(Routes.OAUTH_REVOKE, null, timeout == null ? request : request.timeout(timeout));
+    }
+
     /** The OIDC UserInfo claims for the client's own credential. */
     public UserInfo userinfo() {
         return userinfo(null);

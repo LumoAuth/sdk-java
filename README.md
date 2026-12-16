@@ -859,15 +859,26 @@ Add `spring-boot-starter-oauth2-client` and set `lumoauth.login.client-id` and `
 - anonymous browsers are sent to sign in;
 - bearer tokens are accepted on the same app;
 - the paths in `lumoauth.login.permit-all` are open to everyone;
-- sign-out at `/logout` also ends the person's LumoAuth session.
+- sign-out at `/logout` revokes the tokens of the sign-in and also ends the person's LumoAuth session.
 
-For the last rule, the starter sends the browser to LumoAuth's end-session endpoint with the ID token (`id_token_hint`) and `lumoauth.login.post-logout-redirect-uri`, which is your app's root by default. LumoAuth ends the session and sends the browser back to that address. Add the address to the application's **Post-logout redirect URIs** in the portal (**Configuration** tab, **Logout** section). Otherwise the person stays on LumoAuth's "You have been logged out" page. A session that did not start with the browser sign-in, such as a bearer token, ends only in your app. To end only the session in your app, set `lumoauth.login.rp-initiated-logout=false`.
+To end the LumoAuth session, the starter sends the browser to LumoAuth's end-session endpoint with the ID token (`id_token_hint`) and `lumoauth.login.post-logout-redirect-uri`, which is your app's root by default. LumoAuth ends the session and sends the browser back to that address. Add the address to the application's **Post-logout redirect URIs** in the portal (**Configuration** tab, **Logout** section). Otherwise the person stays on LumoAuth's "You have been logged out" page. A session that did not start with the browser sign-in, such as a bearer token, ends only in your app. To end only the session in your app, set `lumoauth.login.rp-initiated-logout=false`.
 
 Sign-out follows Spring Security's rules. `GET /logout` shows a page with a **Log Out** button and changes nothing, so a link on another site cannot sign a person out. The button sends a `POST` with Spring Security's CSRF token. A `POST` without the token, such as one from another site, gets 403. If your app sets a `Content-Security-Policy` with `form-action`, add the address of your LumoAuth sign-in to it, such as `form-action 'self' https://app.lumoauth.dev` or your custom domain. Otherwise the browser blocks the redirect to LumoAuth after the sign-out, and the LumoAuth session stays open.
 
+At sign-out the starter also revokes the refresh token, and with it the access tokens issued with it, and removes them from your app. If LumoAuth cannot be reached within 5 seconds, the person is signed out all the same, and a message is in the log. This also happens with `lumoauth.login.rp-initiated-logout=false`.
+
+By default, Spring Security keeps one set of tokens for each person, not one for each browser: the last sign-in wins. So the starter revokes the stored tokens only when they come from the sign-in that ends. It compares the `auth_time` of the access token with the one of the ID token. If they differ, or if the access token has no `auth_time`, the tokens are not revoked. To keep the tokens of each browser apart, and to revoke them at every sign-out, store them in the HTTP session:
+
+```java
+@Bean
+OAuth2AuthorizedClientRepository authorizedClientRepository() {
+    return new HttpSessionOAuth2AuthorizedClientRepository();
+}
+```
+
 The starter's sign-out handler is a default. A logout success handler that you set yourself, for example in a `Customizer<HttpSecurity>` bean, is used instead. A `logoutSuccessUrl(...)` alone does not replace it: to come back to another page, set `lumoauth.login.post-logout-redirect-uri` to it.
 
-To use your own rules, set `lumoauth.login.default-filter-chain=false` or define your own `SecurityFilterChain`. In your own chain, add `OidcClientInitiatedLogoutSuccessHandler` to `logout()` to end the LumoAuth session too.
+To use your own rules, set `lumoauth.login.default-filter-chain=false` or define your own `SecurityFilterChain`. In your own chain, add `OidcClientInitiatedLogoutSuccessHandler` to `logout()` to end the LumoAuth session too. To revoke the tokens, inject the `LumoAuthTokenRevocationLogoutHandler` bean and add it with `logout(logout -> logout.addLogoutHandler(revocation))`.
 
 To ask for [authorization details](#ask-for-a-specific-permission-authorization-details) at each sign-in, set `lumoauth.login.authorization-details` to a JSON array. They go in the authorization URL, the pushed request or the signed request object. When the token response names granted details, the signed-in user is a `LumoAuthOidcUser`, and `authorizationDetails()` returns them. The starter's `OidcUserService` builds that user. The starter does not add it when your app has an `OAuth2UserService<OidcUserRequest, OidcUser>` bean of its own.
 

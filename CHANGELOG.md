@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Security:** the return address of a sign-in (`returnTo`) is refused when it contains a backslash, a tab
+  or a line break. A browser reads such a path as the address of another site, so a link to your
+  login route could send the person there after the sign-in.
+- **Security (Spring Boot starter):** a sign-out revokes the refresh token of the sign-in, and with it the
+  access tokens issued with it, and removes them from the app. Before, they stayed valid until they expired.
+  Spring Security keeps one set of tokens for each person by default, so the starter revokes them only when
+  they come from the sign-in that ends. An app with its own `SecurityFilterChain` adds the new
+  `LumoAuthTokenRevocationLogoutHandler` bean to `logout()`.
+- **New:** `auth().revoke(request, clientAuthentication[, timeout])` revokes a token with any client
+  authentication, for example `private_key_jwt`.
 - **New:** Workload Authorization Grant. `agent.requestWorkloadGrant(audience[, scopes])` asks LumoAuth
   for a grant that names the agent at another authorization server, and
   `agent.redeemWorkloadGrant(RedeemWorkloadGrantRequest.of(grant, resource).tokenEndpoint(url))`

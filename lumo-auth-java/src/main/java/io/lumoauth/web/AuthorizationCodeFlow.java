@@ -258,7 +258,10 @@ public final class AuthorizationCodeFlow {
 
     /** Blocks open redirects through a return-to parameter: only same-origin absolute paths pass. */
     public static String sanitizeReturnTo(String value, String fallback) {
-        if (value == null || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) {
+        // Browsers read a backslash as a slash and drop tabs and line breaks, so a path with one of them can lead to
+        // another host ("/" + tab + "/evil.com").
+        if (value == null || !value.startsWith("/") || value.startsWith("//")
+            || value.chars().anyMatch(c -> c == '\\' || Character.isISOControl(c))) {
             return fallback;
         }
         return value;
