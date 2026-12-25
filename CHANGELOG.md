@@ -279,6 +279,9 @@ The next release is a major version. Each change below has one migration line.
   U+007F to U+009F, for example a line feed, a tab or DEL) throws `LumoAuthValidationException` before a
   request, and the message does not repeat the value. A space is allowed.
   Before: the SDK sent such a name to LumoAuth. / Now: the SDK refuses it, as LumoAuth does.
+
+## 2.0.0 — 2026-12-16
+
 - **Security:** the return address of a sign-in (`returnTo`) is refused when it contains a backslash, a tab
   or a line break. A browser reads such a path as the address of another site, so a link to your
   login route could send the person there after the sign-in.
