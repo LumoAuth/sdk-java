@@ -37,19 +37,26 @@ public final class ZanzibarResource {
         this.http = http;
     }
 
-    /** Whether the relationship holds, directly or by inheritance. */
+    /**
+     * Whether the relationship holds, directly or by inheritance. True only when LumoAuth answers with
+     * the JSON boolean {@code "allowed": true}; an answer of another shape is false, and a failed call throws.
+     */
     public boolean check(String object, String relation, String subject) {
-        return checkDetailed(object, relation, subject).allowed();
+        return Json.isTrue(checkNode(object, relation, subject), "allowed");
     }
 
     public ZanzibarCheck checkDetailed(String object, String relation, String subject) {
+        return Json.convert(checkNode(object, relation, subject), ZanzibarCheck.class, "zanzibar.check");
+    }
+
+    private JsonNode checkNode(String object, String relation, String subject) {
         validateObjectRelation(object, relation);
         if (subject == null || !subject.contains(":")) {
             throw new LumoAuthValidationException(
                 "subject must be in \"namespace:id\" or \"namespace:id#relation\" format");
         }
         Map<String, Object> body = Map.of("object", object, "relation", relation, "subject", subject);
-        return http.call(Routes.ZANZIBAR_CHECK, null, ApiRequest.json(body), ZanzibarCheck.class);
+        return http.callNode(Routes.ZANZIBAR_CHECK, null, ApiRequest.json(body));
     }
 
     /**
@@ -57,7 +64,7 @@ public final class ZanzibarResource {
      * satisfies the relation, including those reached through namespace rewrites.
      *
      * <p>Expansion always reveals other subjects, so the server requires the
-     * oracle privilege (the {@code authz.check} permission or the {@code authz:check}
+     * oracle privilege (the {@code authz:check}
      * scope); a token that can only check itself gets a 403.
      */
     public ZanzibarUsersetNode expand(String object, String relation) {

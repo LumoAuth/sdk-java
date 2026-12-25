@@ -50,9 +50,12 @@ public final class AbacResource {
         return http.call(Routes.ABAC_CHECK, null, ApiRequest.json(check.toBody()), AbacDecision.class);
     }
 
-    /** {@link #check} reduced to a boolean. */
+    /**
+     * {@link #check} reduced to a boolean. True only when LumoAuth answers with the JSON boolean
+     * {@code "allowed": true}; an answer of another shape is false, and a failed call throws.
+     */
     public boolean isAllowed(AbacCheck check) {
-        return check(check).allowed();
+        return Json.isTrue(http.callNode(Routes.ABAC_CHECK, null, ApiRequest.json(check.toBody())), "allowed");
     }
 
     /**

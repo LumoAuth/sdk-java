@@ -26,6 +26,7 @@ public final class ApiRequest {
     private boolean dpopProof;
     private BiConsumer<Map<String, String>, Map<String, String>> authenticator;
     private Duration timeout;
+    private String traceparent;
 
     public static ApiRequest empty() {
         return new ApiRequest();
@@ -121,6 +122,19 @@ public final class ApiRequest {
     public ApiRequest timeout(Duration timeout) {
         this.timeout = timeout;
         return this;
+    }
+
+    /**
+     * The W3C {@code traceparent} that the caller passed for this one call. The transport sends it when
+     * it is valid, and asks its other sources when it is not.
+     */
+    public ApiRequest traceparent(String value) {
+        this.traceparent = value;
+        return this;
+    }
+
+    String traceparentValue() {
+        return traceparent;
     }
 
     Object jsonBody() {

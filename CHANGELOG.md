@@ -2,6 +2,283 @@
 
 ## Unreleased
 
+### Breaking changes
+
+The next release is a major version. Each change below has one migration line.
+
+- **Approvals:** `approvals().require` throws `LumoAuthApprovalDeniedException` for every final status that
+  is not `approved`: `cancelled`, a status that this SDK version does not know, a missing status and a
+  status that is not a string. The message names the status. Before, these cases threw
+  `LumoAuthApprovalTimeoutException`. An expired request and a wait that ends while the request is pending
+  still throw `LumoAuthApprovalTimeoutException`.
+  Before: `catch (LumoAuthApprovalTimeoutException e)` also caught a cancelled request. / Now: catch
+  `LumoAuthApprovalDeniedException` for it, or catch `LumoAuthException` for every outcome that is not an approval.
+- **Approvals:** an interrupted wait in `require` throws `LumoAuthApprovalTimeoutException` with the
+  `InterruptedException` as its cause, and keeps the thread's interrupt flag. `waitFor` is unchanged.
+  Before: `require` threw `LumoAuthNetworkException` when the thread was interrupted. / Now: it throws
+  `LumoAuthApprovalTimeoutException`.
+- **Approvals:** an answer 202 from the create call means that the prompt reached no device, whatever its
+  body says. `create` returns a result with the status `email_fallback_sent` and no token, and `require`
+  throws `LumoAuthApprovalNotDeliveredException`.
+  Before: only a body with the status `email_fallback_sent` was read that way. / Now: no change is
+  needed in code that handles `LumoAuthApprovalNotDeliveredException`.
+- **Decisions:** a boolean member of an answer is true only for the JSON boolean `true`. The string
+  `"true"` and the number `1` now read as false in every decision record (`allowed`, `active` and the
+  entries of `PermissionBulkCheck.results()`). The boolean helpers `agents().isAllowed`,
+  `LumoAgent.isAllowed`, `permissions().check`, `checkAny`, `checkAll`, `zanzibar().check` (and
+  `isViewer` to `isAdmin`) and `abac().isAllowed` return false for an answer that is not a JSON object
+  with `"allowed": true`.
+  Before: `{"allowed": "true"}` and `{"allowed": 1}` read as true. / Now: they read as false. LumoAuth
+  sends JSON booleans, so no change is needed in code that calls LumoAuth.
+- **Spring Boot starter, security:** the starter verifies each access token in the application and
+  requires an audience. Before, it asked UserInfo about the token, and UserInfo does not check that
+  a token was issued for your API: a token for another API of the organization was accepted. Now the
+  starter checks the signature, the issuer, the expiry, the token type `at+jwt` and that `aud` contains
+  `lumoauth.audience`. A token for another audience gets 401. There is no default audience and no
+  setting that turns the check off. An API without an audience does not start, and the failure report
+  names the property. An application that only signs people in needs no audience.
+  Before: no audience setting. / Now: set `lumoauth.audience` (or `LUMOAUTH_AUDIENCE`) to the Resource
+  URI of your API, and have each client send that value as `resource` when it asks for a token.
+- **Spring Boot starter:** the UserInfo introspector is removed. `LumoAuthTokenIntrospector` verifies
+  the token locally, and its constructor takes a `LumoAuthAccessTokens` and the required scopes. An
+  opaque token is refused.
+  Before: `new LumoAuthTokenIntrospector(lumo, settings)`. / Now: inject the `OpaqueTokenIntrospector`
+  bean, or call `LumoAuthAccessTokens.configure(http)` in your own filter chain.
+- **Spring Boot starter:** the principal of a request with an access token comes from the token's verified
+  claims. Its attributes are the claims of the token, not the UserInfo answer, and it has an authority
+  `SCOPE_<scope>` for each scope. Roles and capabilities become authorities when the token carries the
+  `roles` and `capabilities` claims. The principal's class is `DefaultOAuth2AuthenticatedPrincipal`.
+  Before: `principal.getAttribute("email")` read the UserInfo answer. / Now: read a claim that the
+  access token carries, or load the profile in your own code.
+- **Spring Boot starter:** for a caller with an access token for your API, the `@lumo` checks and
+  `@RequirePermission` run with the application's API key and name the caller as the subject.
+  LumoAuth's own API does not accept a token that was issued for another API. An ABAC check for
+  such a caller is denied. A token that also names LumoAuth's API in `aud` is still used for the checks.
+  Before: the checks ran under the caller's token and needed no API key. / Now: set `lumoauth.api-key`
+  to a key with the `authz:check` scope.
+- **Spring Boot starter:** a check that got no decision from LumoAuth answers 503 or 502. The caller of
+  `@RequirePermission`, an `@lumo` check or `hasPermission` gets 503 `temporarily_unavailable` when LumoAuth
+  could not answer, and 502 `server_error` when LumoAuth refused the application's API key or request, or when
+  its answer could not be read. The starter throws `LumoAuthNoDecisionException`, and the
+  `LumoAuthNoDecisionHandler` bean writes the answer. A `@RequirePermission` that names no permission denies.
+  Before: an outage was a 500, a refused API key was a 403, and an empty `@RequirePermission` passed. / Now:
+  expect 503 and 502, and name at least one permission.
+- **Spring Boot starter:** `lumoauth.security.permissions-as-authorities` adds authorities only for a
+  token that also names LumoAuth's API in `aud`. For another token, and when the listing fails, the
+  principal gets no `PERMISSION_` authorities and the reason is logged.
+  Before: a failed listing failed the request. / Now: check permissions with `@lumo.can` or `@RequirePermission`.
+- **Spring Boot starter:** a request with a token that is not accepted gets 401 with
+  `WWW-Authenticate: Bearer error="invalid_token"` and the JSON body `{"error":"invalid_token"}`. A
+  DPoP-bound token gets the `DPoP` scheme. The answer no longer carries an error description.
+  Before: the answer came from Spring Security's resource-server filter. / Now: read the reason in the
+  application's log (`io.lumoauth.spring` at `DEBUG`).
+- **DPoP:** `InMemoryDpopReplayCache` holds at most 100,000 values that have not expired. A full cache
+  refuses a new proof and never forgets a value early.
+  Before: the cache had no bound. / Now: pass a larger bound to the constructor, or share a
+  `DpopReplayCache` of your own, when one process sees more proofs than that within five minutes.
+- **Agent client:** `LumoAgent.builder().build()` no longer throws when it finds no client secret and no
+  private key. It loads the enrollment that `LumoAgent.enroll` stored on the machine. With no stored
+  enrollment, the first call that needs a token throws `LumoAuthConfigException`, and the message names
+  the values that were looked for. A client secret without a client ID still throws in `build()`.
+  Before: a missing credential failed in `build()`. / Now: call `agent.authenticate()` at start-up to
+  fail early.
+- **Environment names:** the agent client reads `LUMOAUTH_AGENT_CLIENT_ID`, `LUMOAUTH_AGENT_CLIENT_SECRET`,
+  `LUMOAUTH_AGENT_PRIVATE_KEY` and `LUMOAUTH_AGENT_KEY_ID`. The earlier names `AGENT_CLIENT_ID`,
+  `AGENT_CLIENT_SECRET`, `AGENT_PRIVATE_KEY` and `AGENT_KEY_ID` are read when the new name is unset or
+  empty, so a deployment keeps working. The constants `LumoAgent.ENV_CLIENT_ID`, `ENV_CLIENT_SECRET`,
+  `ENV_PRIVATE_KEY` and `ENV_KEY_ID` now hold the new names.
+  Before: `AGENT_CLIENT_ID=...`. / Now: `LUMOAUTH_AGENT_CLIENT_ID=...`; code that reads the variable
+  through one of the four constants reads the new name.
+- **Trace context:** `agents().ask(action, context, traceparent)` no longer throws
+  `LumoAuthValidationException` for a `traceparent` that is not valid. The SDK does not send the value
+  and takes the next source.
+  Before: an invalid value was an exception. / Now: check the value with `TraceContext.isValid(value)`
+  when your code depends on it.
+- **Records:** `HttpTransport.Config` has a twelfth component (`traceparentProvider`), `CreateTaskRequest`
+  a fourth (`parentTaskId`) and `JitTask` a fifth (`parentTaskId`). The earlier constructors remain. Code
+  that matches these records by pattern needs the new component.
+  Before: `new JitTask(id, session, expiresAt, raw)` was the canonical constructor. / Now: it still
+  compiles; the canonical one is `new JitTask(id, session, expiresAt, parentTaskId, raw)`.
+- **Records:** `ApprovalRequest` has the new components `authorizationDetails` and `expiresIn`, and
+  `ApprovalResult` has six new components. The earlier constructors remain.
+  Before: `ApprovalRequest` had five components and `ApprovalResult` nine. / Now: code that matches
+  these records by pattern names the new components; code that calls the constructors or the accessors
+  is unchanged.
+- **Security: where a request goes.** A request address must be a path that starts with one `/` or a
+  full `http(s)` URL. Any other value throws `LumoAuthValidationException` before a request, also a path
+  that starts with `//` and an address with a backslash or a control character. The client sends
+  its API key, its access token and the headers that you set on it only to the origin of its base URL or
+  custom domain. A request that holds a credential or a body follows a redirect only on the same origin,
+  also with an HTTP client of yours that follows redirects. This applies to `request`, `requestNode`,
+  `requestMap` and `requestRaw` of `LumoAuth` and `LumoAgent`, and to the JIT and delegation helpers.
+  Before: `lumo.requestRaw("GET", "admin/users", null)` was joined with the base URL, and a full URL of
+  another host got the client's credential. / Now: write `"/admin/users"`; for another server, pass the
+  token of that server yourself, for example with `JitContext.call(token, method, url, body)`.
+- **Agent client:** a client secret and a private key together still throw `LumoAuthConfigException`,
+  with a new message that also names the API key.
+  Before: the message said "pass clientSecret or privateKey, not both". / Now: do not match the text of
+  this message.
+- **Spring Boot starter:** a `@RequirePermission` declaration that names no permission denies the call
+  and logs a warning. `@lumo.satisfies` with an empty list returns false.
+  Before: `@RequirePermission({})` let every call pass. / Now: name at least one permission, or remove
+  the annotation from a method that needs no check.
+- **Approvals: `require` redeems one use before it returns.** After the status `approved`, `require`
+  calls `approvals().redeem` once, and it returns the result with `redemption()`. It sends the digest of
+  the call for a request with `call(...)`, else the amount and the currency of the request's facts, else
+  no member. A refused or failed redemption throws as `redeem` does, and the action does not run.
+  `requestAndWait` never redeems.
+  Before: `require` returned after the status `approved`, made no further request, and the approval
+  stayed unused. / Now: the approval's use is spent when `require` returns, and a refused use throws
+  `LumoAuthApiException`. Build the request with `.redeem(false)` for an approval with more than one
+  use and for an action that runs in another process, and call `approvals().redeem` right before each run.
+- **DPoP: the default window of a proof is 60 seconds.** `AccessTokenVerifier` and `DpopProofVerifier`
+  accept a proof whose `iat` is at most 60 seconds old and at most 60 seconds ahead.
+  `dpopProofMaxAge(Duration)` allows up to 300 seconds, and a longer time throws `LumoAuthConfigException`
+  when the verifier is built. A `jti` must have 16 to 512 characters. `DpopProofVerifier.IAT_PAST_SECONDS`
+  is 60 and `JTI_TTL_SECONDS` is 120; `IAT_PAST_SECONDS_LIMIT` (300) is new. A proof whose `jwk` holds
+  any private member is refused, and a refusal no longer repeats the proof's algorithm.
+  Before: the verifier accepted a proof that was up to 300 seconds old, and it remembered a `jti` for
+  300 seconds. / Now: a proof older than 60 seconds is refused; set
+  `dpopProofMaxAge(Duration.ofSeconds(300))` for the earlier window.
+
+### Added
+
+- **New: bind an approval to one call.** `ApprovalRequest.builder(...).call(name, arguments)` sends the
+  digest of the call as `authorization_details.call_sha256`, so the approval is redeemable for that call
+  only. The name has 1 to 128 characters. The caller's `authorizationDetails` object is never changed,
+  and another `call_sha256` in it throws `LumoAuthValidationException` before any request.
+  `ApprovalRequest.Builder.redeem(boolean)`, `ApprovalRequest.callSha256()`,
+  `ApprovalResult.redemption()`, `redeemed()` and `withRedemption(...)` are new.
+- **New:** `CallDigest.of(name, arguments)` returns the digest of one exact call: the lower-case hex
+  SHA-256 of the RFC 8785 form of `{"arguments": A, "name": N}`, as LumoAuth computes it.
+  `CallDigest.canonical(name, arguments)` returns the text that is hashed, and `CallDigest.isDigest(value)`
+  tests a value. A value without one JSON form (NaN, an infinite number, a key that is not a string, a
+  cycle) throws `LumoAuthValidationException`, and the message never shows the arguments. Numbers are
+  written as ECMAScript writes them, on every Java version.
+- **New:** `jit().redeem(JitRedemptionRequest)` records one use of a just-in-time grant and returns a
+  `JitRedemption` only when LumoAuth counted the use. `JitRedemptionRequest.withToken(jitToken)` presents
+  the JIT token as the only credential of the request, with no credential of the client and no DPoP
+  proof. `JitRedemptionRequest.forGrant(grantId)` uses the agent client's own credential, also an API
+  key. `call(name, arguments)`, `callSha256(digest)` and `amount(value, currency)` state the action. The
+  request is sent once and never repeated.
+- **New:** `LumoAuthLimitExceededException` (429 with the body code `limit_exceeded`; `limit()`,
+  `retryAfter()`) and `LumoAuthTooManyPendingApprovalsException` (429 with the body code
+  `too_many_pending_approvals`; `scope()`, `maxPending()`, `pending()`). Both extend
+  `LumoAuthRateLimitException`, carry the server's `error_description` as the message, and are mapped by
+  the body code on every endpoint. `retryAfter()` is the body's `retry_after`, else the `Retry-After`
+  header. `ErrorCodes.LIMIT_EXCEEDED` and `ErrorCodes.TOO_MANY_PENDING_APPROVALS` are new.
+- **New:** `require` and `requestAndWait` take a third argument, a `Consumer<ApprovalResult>` that gets
+  the created request before the wait starts, for example to show `approvalUrl()`.
+- **New:** `AgentAskResult.actionId()` returns the `action_id` of an Ask decision, for
+  `ToolCallReceipt.actionId(...)`.
+- **New (Spring Boot starter):** `lumoauth.security.resource-metadata-url` is the address of your API's
+  protected resource metadata (RFC 9728). Every 401 of the access token filter then carries
+  `resource_metadata="<address>"` in `WWW-Authenticate`. The address must be an absolute `https` URL
+  (`http` for a loopback host); another value stops the start.
+
+- **New:** `approvals().requestAndWait(ApprovalRequest[, WaitOptions])` creates an approval, waits, and
+  returns the outcome as a value: `approved`, `denied`, `expired`, or `pending` when the wait ended first.
+  Check `approved()` before you act. It throws as `require` does when there is no outcome to return, and
+  it throws `LumoAuthValidationException` for a status that this SDK version does not know.
+  `ApprovalResult.expired()` is new.
+- **New: enroll an agent with a code.** `LumoAgent.enroll(EnrollOptions.capabilities("invoices:read"))`
+  gives an agent its identity with no secret in an environment file. The machine creates a P-256 key
+  pair, shows a link, a code and the key's fingerprint, and a signed-in person approves on the portal
+  page. The SDK stores the enrollment under `~/.lumoauth/agents/` (directories with mode 0700, files with
+  mode 0600) and returns the agent. Later runs load the stored enrollment and make no request, and
+  `LumoAgent.builder().build()` loads it too. The agent signs each token request with the stored key and
+  sends a DPoP proof with a key that it creates in memory. New: `EnrollOptions`, the builder options
+  `profile` and `home`, `agent.enrollment()`, `agents().startEnrollment` and `agents().pollEnrollment`,
+  and the environment names `LUMOAUTH_AGENT_PROFILE` and `LUMOAUTH_HOME`. The SDK refuses a key file that
+  the group or others can read.
+- **New: a `traceparent` header on every request.** Each request to LumoAuth carries a W3C trace context,
+  so that the audit entries of the request carry the trace ID of your work. The value comes from the
+  call's `traceparent` argument, else from `traceparentProvider(...)` on the builder, else from the
+  current span of the OpenTelemetry API when your application has it, else from a trace that the SDK
+  starts. One SDK call uses one trace ID for all of its requests. New: `TraceContext.newTraceparent()`,
+  `TraceContext.traceIdOf(value)` and `TraceContext.isValid(value)`. `io.opentelemetry:opentelemetry-api`
+  is an optional dependency: the SDK works without it.
+- **New: tool-call receipts.** `agent.reportToolCalls(...)` and `agents().reportToolCalls(...)` send
+  `ToolCallReceipt` objects, 50 for each request. A receipt holds no arguments and no results;
+  `ToolCallReceipt.argumentsSha256(arguments)` gives the digest that every LumoAuth SDK computes.
+- **New: usage tracking, off by default.** With `LumoAgent.builder().reportUsage(true)` or
+  `LUMOAUTH_REPORT_USAGE=1`, `agent.trackUsage(...)` adds model usage up and the agent reports the total.
+  `agent.flushUsage()` reports at once, and `UsageTracker.tokensFrom(answer)` reads the token count of a
+  model answer. Without the switch, an agent reports nothing about model usage.
+- **New: a user's authorization for an agent (CIBA).** `agent.requireUserAuthorization(request)` asks a
+  named user while the user is somewhere else, waits, and returns the JIT token for what was approved.
+  `startUserAuthorization` and `pollUserAuthorization` are the two steps.
+- **New: transaction tokens.** `auth().requestTransactionToken(...)` and `agent.requestTransactionToken(...)`
+  exchange the token of an incoming request, and `TransactionTokenVerifier.verify(token)` checks the
+  result in an internal service. Constants: `AuthResource.TRANSACTION_TOKEN_TYPE` and
+  `TRANSACTION_TOKEN_TYP`.
+- **New: identity assertions (ID-JAG).** `auth().requestIdentityAssertion(...)` exchanges a user's ID
+  token for an assertion that names another application's authorization server, and
+  `auth().redeemIdentityAssertion(...)` presents an assertion and returns an access token. Constants:
+  `AuthResource.IDENTITY_ASSERTION_TOKEN_TYPE` and `IDENTITY_ASSERTION_TYP`. Both calls, and
+  `requestTransactionToken`, use the client ID and secret of the `LumoAuth` client when the request names
+  no client authentication.
+- **New: sub-tasks.** `CreateTaskRequest.parentTaskId(id)` and `JitContext.createSubTask(parentTaskId, request)`
+  open a JIT task as a part of another task, and `JitTask.parentTaskId()` returns the link.
+- **New (Spring Boot starter):** `lumoauth.agent.private-key`, `lumoauth.agent.key-id`,
+  `lumoauth.agent.profile` and `lumoauth.agent.report-usage`. With `lumoauth.agent.profile` alone, the
+  `LumoAgent` bean loads the stored enrollment.
+- **Fixed: `oauth2ResourceServer(o -> o.opaqueToken(...))` with the starter's introspector.** The attributes
+  `exp` and `iat` of its principal are `Instant` values, as Spring Security expects. With numbers, Spring Security
+  failed every request with a valid token.
+- **New:** `LumoAuthApiException.retryAfter()` holds the `Retry-After` of a 429 or 5xx answer.
+- **Environment names:** the clients read the earlier names `LUMO_ORG_ID`, `LUMO_CLIENT_ID` and
+  `LUMO_CLIENT_SECRET` when `LUMOAUTH_ORG_ID`, `LUMOAUTH_CLIENT_ID` and `LUMOAUTH_CLIENT_SECRET` are
+  unset or empty. When a standard name and an earlier name hold different values, the standard name
+  is used, and the logger `io.lumoauth.env` writes one warning with the two names and never a value.
+- **New: approval by the agent's owner.** `ApprovalRequest.builder(taskId, reason)` names no user, and
+  LumoAuth asks the owner of the agent. `onBehalfOf(user)` on the builder names another user. An empty
+  user name is still a `LumoAuthValidationException`.
+- **New: the facts of an action, and `approvals().redeem`.** `authorizationDetails(Map)` and
+  `expiresIn(seconds)` on the approval builder state the action as facts and set the time to answer.
+  `approvals().redeem(token[, ApprovalRedemptionRequest])` records one use of an approved request right
+  before the action. It returns an `ApprovalRedemption` only when LumoAuth recorded the use, it throws
+  for every other answer, and the SDK never repeats the request. `ApprovalResult` has the new members
+  `delivery`, `approvalUrl`, `maxUses`, `usesRemaining`, `redeemableUntil` and `authorizationDetails`.
+- **New: agents with an API key.** `LumoAgent.builder().apiKey(key)`, `LUMOAUTH_AGENT_API_KEY` and
+  `lumoauth.agent.api-key` configure an agent with the API key identity type. The key is the credential
+  of every request to LumoAuth: the agent requests no token and sends no DPoP proof. The key goes only to
+  LumoAuth and is never a subject token or an actor token. No call returns the key: `accessToken()`,
+  `authenticate()` and `clientAuthentication()` throw `LumoAuthConfigException` for such an agent,
+  `tokenType()` is null, and `usesApiKey()` is true. A call that needs the agent's OAuth access token
+  throws `LumoAuthConfigException` before any request (`mcpToken`, token exchange, `requestWorkloadGrant`,
+  `requestTransactionToken`, a `DelegationChain` exchange, and `delegateOnBehalfOf` and
+  `callWithEscalation` of a `JitContext`). A key is `agk_` followed by printable characters without a
+  space, and the message for another value never shows it. Ask, capabilities, budget, approvals,
+  receipts, usage reports, the JIT task and request routes, `jit().redeem` with a grant ID and the user
+  authorization calls work with the key.
+- **Tool-call receipts** have the members `actionId`, `taskId` and `traceparent`. The SDK checks the form
+  of these three, of `auditId` and of `errorCode` before it sends a request.
+- **New (Spring Boot starter):** `LumoAuthAccessTokens` accepts LumoAuth access tokens on your routes.
+  The starter's filter chains use it, and `tokens.configure(http)` adds it to your own chain. It
+  verifies DPoP-bound tokens (the `DPoP` scheme, a proof for the request that is at most 60 seconds
+  old, each proof once), answers 401, 403 `insufficient_scope` and 503 `temporarily_unavailable`, and
+  keeps the authentication for the request only. New properties: `lumoauth.audience`,
+  `lumoauth.security.required-scopes`, `lumoauth.security.require-dpop` and
+  `lumoauth.security.public-origin`. New auto-configuration `LumoAuthResourceServerAutoConfiguration`
+  with a default `SecurityFilterChain` for an API, and a failure analyzer that turns a missing
+  audience into Spring Boot's short failure report.
+- **New:** `AccessTokenVerifier.builder(...).dpopProofMaxAge(Duration)` sets the age that a DPoP proof
+  may have: 60 seconds by default and 300 at most. `InMemoryDpopReplayCache(Clock, int maxEntries)` sets
+  the bound of the cache.
+
+### Changed
+
+- **MCP tool authorization:** `mcp().authorizeTool` and `agents().authorizeMcpTool` count the limit of 80
+  for a tool name in bytes of UTF-8, as LumoAuth does, and apply the same limit to the server ID.
+  Before: the SDK counted 80 characters for the tool name, so a name of 41 to 80 characters with
+  two-byte letters left the SDK and LumoAuth refused it with 400. / Now: such a name throws
+  `LumoAuthValidationException` before a request. The SDK never shortens a name. The name of an approval's
+  `call` (128) and the tool of a receipt (200) are counted in characters.
+- **MCP tool authorization:** a tool name or a server ID with a control character (U+0000 to U+001F and
+  U+007F to U+009F, for example a line feed, a tab or DEL) throws `LumoAuthValidationException` before a
+  request, and the message does not repeat the value. A space is allowed.
+  Before: the SDK sent such a name to LumoAuth. / Now: the SDK refuses it, as LumoAuth does.
 - **Security:** the return address of a sign-in (`returnTo`) is refused when it contains a backslash, a tab
   or a line break. A browser reads such a path as the address of another site, so a link to your
   login route could send the person there after the sign-in.

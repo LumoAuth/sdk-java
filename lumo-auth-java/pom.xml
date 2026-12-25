@@ -38,6 +38,19 @@
             <optional>true</optional>
         </dependency>
 
+        <!--
+          Optional: the OpenTelemetry API. Only io.lumoauth.internal.OpenTelemetrySpan names it, and the
+          SDK loads that class only when the application has the API on its class path. With it, each
+          request to LumoAuth continues the current span's trace. The SDK never needs an OpenTelemetry
+          SDK package.
+        -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+            <version>${opentelemetry.version}</version>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

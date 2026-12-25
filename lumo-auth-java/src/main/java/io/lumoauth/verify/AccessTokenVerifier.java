@@ -48,6 +48,7 @@ public final class AccessTokenVerifier {
     private final boolean requireDpop;
     private final DpopReplayCache replay;
     private final Clock clock;
+    private final long dpopProofMaxAge;
 
     private AccessTokenVerifier(Builder b) {
         if (b.resource == null || b.resource.isBlank()) {
@@ -58,6 +59,12 @@ public final class AccessTokenVerifier {
         this.keys = b.keys != null ? b.keys : IssuerKeys.of(issuer, b.httpClient);
         this.clockSkew = b.clockSkew == null ? Duration.ofSeconds(60) : b.clockSkew;
         this.requireDpop = b.requireDpop;
+        if (b.dpopProofMaxAge != null && (b.dpopProofMaxAge.isNegative() || b.dpopProofMaxAge.toSeconds() < 1
+            || b.dpopProofMaxAge.toSeconds() > DpopProofVerifier.IAT_PAST_SECONDS_LIMIT)) {
+            throw new LumoAuthConfigException("the maximum age of a DPoP proof must be between 1 and "
+                + DpopProofVerifier.IAT_PAST_SECONDS_LIMIT + " seconds");
+        }
+        this.dpopProofMaxAge = b.dpopProofMaxAge == null ? DpopProofVerifier.IAT_PAST_SECONDS : b.dpopProofMaxAge.toSeconds();
         this.clock = b.clock == null ? Clock.systemUTC() : b.clock;
         this.replay = b.replay != null ? b.replay : new InMemoryDpopReplayCache(this.clock);
     }
@@ -209,7 +216,7 @@ public final class AccessTokenVerifier {
             throw new TokenVerificationException(code, "a DPoP proof is required for a DPoP-bound token");
         }
         DpopProofVerifier.VerifiedProof proof = DpopProofVerifier.verify(dpop.proof(), dpop.method(), dpop.url(), token,
-            dpop.nonce(), replay, clock);
+            dpop.nonce(), replay, clock, dpopProofMaxAge);
         if (!proof.thumbprint().equals(jkt)) {
             throw new TokenVerificationException(code, "the DPoP key does not match the token's binding");
         }
@@ -248,6 +255,7 @@ public final class AccessTokenVerifier {
         private DpopReplayCache replay;
         private HttpClient httpClient;
         private Clock clock;
+        private Duration dpopProofMaxAge;
 
         private Builder(String resource) {
             this.resource = resource;
@@ -280,6 +288,17 @@ public final class AccessTokenVerifier {
         /** Refuses tokens that are not DPoP-bound. */
         public Builder requireDpop(boolean value) {
             this.requireDpop = value;
+            return this;
+        }
+
+        /**
+         * The age that a DPoP proof may have: how far its {@code iat} may lie in the past. The default is
+         * 60 seconds and the most is 300 seconds; a longer time is a {@link LumoAuthConfigException} when
+         * the verifier is built. A shorter time leaves less time in which a captured proof could be sent
+         * again by another process.
+         */
+        public Builder dpopProofMaxAge(Duration value) {
+            this.dpopProofMaxAge = value;
             return this;
         }
 

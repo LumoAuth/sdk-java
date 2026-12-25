@@ -1,5 +1,6 @@
 io.lumoauth.spring.LumoAuthAutoConfiguration
 io.lumoauth.spring.LumoAuthSecurityAutoConfiguration
 io.lumoauth.spring.LumoAuthLoginAutoConfiguration
+io.lumoauth.spring.LumoAuthResourceServerAutoConfiguration
 io.lumoauth.spring.LumoAuthHealthAutoConfiguration
 io.lumoauth.spring.LumoAuthPoppyAutoConfiguration

@@ -87,6 +87,31 @@ class ResourcesTest {
         assertThatThrownBy(() -> lumo.permissions().checkAll(List.of())).isInstanceOf(LumoAuthValidationException.class);
     }
 
+    /** The contract vector permission-cache: no answer is kept, so two equal checks are two requests. */
+    @Test
+    void twoEqualChecksAreTwoRequests() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(io.lumoauth.support.ContractFiles.dir().isPresent(), "sdk-contract is not checked out");
+        // The contract offers no cache option for Java.
+        assertThat(io.lumoauth.support.ContractFiles.load("vectors/permission-cache.json").get("offered_by").get("java").isNull()).isTrue();
+        server.queue("/api/v1/authz/check", Reply.json(Map.of("allowed", true)), Reply.json(Map.of("allowed", false)));
+        assertThat(lumo.permissions().check("doc.edit", CheckOptions.forUser("42"))).isTrue();
+        // The permission is taken away between the two checks: the second answer is the new one.
+        assertThat(lumo.permissions().check("doc.edit", CheckOptions.forUser("42"))).isFalse();
+        assertThat(server.requests()).hasSize(2);
+
+        // The same holds for a relation, an attribute check and an agent's Ask.
+        server.queue("/api/v1/authz/zanzibar/check", Reply.json(Map.of("allowed", true)), Reply.json(Map.of("allowed", false)));
+        assertThat(lumo.zanzibar().check("document:1", "viewer", "user:42")).isTrue();
+        assertThat(lumo.zanzibar().check("document:1", "viewer", "user:42")).isFalse();
+        server.queue("/orgs/acme/api/v1/abac/check", Reply.json(Map.of("allowed", true)), Reply.json(Map.of("allowed", false)));
+        assertThat(lumo.abac().isAllowed(AbacCheck.of("document", "read", "d1"))).isTrue();
+        assertThat(lumo.abac().isAllowed(AbacCheck.of("document", "read", "d1"))).isFalse();
+        server.queue("/orgs/acme/api/v1/agents/ask", Reply.json(Map.of("allowed", true)), Reply.json(Map.of("allowed", false)));
+        assertThat(lumo.agents().isAllowed("document:read", null)).isTrue();
+        assertThat(lumo.agents().isAllowed("document:read", null)).isFalse();
+        assertThat(server.requests()).hasSize(8);
+    }
+
     @Test
     void zanzibar() {
         server.on("/api/v1/authz/zanzibar/check", Reply.json(Map.of("allowed", true, "object", "document:1")));
@@ -306,8 +331,12 @@ class ResourcesTest {
 
         server.on(create, Reply.json(201, Map.of("approval_token", "tok", "status", "pending", "impact", "high")));
         server.queue(status, Reply.json(Map.of("status", "pending")), Reply.json(Map.of("status", "approved", "approved_by", Map.of("email", "ada@acme.com"))));
-        ApprovalResult approved = lumo.approvals().require(request, fast);
+        // Without the option redeem(false), require would make a fourth request: the redemption.
+        ApprovalRequest unredeemed = ApprovalRequest.builder("t1", "Wire money", "ada@acme.com").impact(ApprovalImpact.HIGH)
+            .meta(Map.of("amount", 4500)).redeem(false).build();
+        ApprovalResult approved = lumo.approvals().require(unredeemed, fast);
         assertThat(approved.approved()).isTrue();
+        assertThat(approved.redeemed()).isFalse();
         assertThat(approved.token()).isEqualTo("tok");
         assertThat(approved.approvedBy().email()).isEqualTo("ada@acme.com");
         assertThat(server.requests().get(0).json()).containsEntry("task_id", "t1").containsEntry("impact", "high")

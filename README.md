@@ -69,6 +69,8 @@ if (lumo.permissions().check("invoice.approve")) {
   - [Attest a workload](#attest-a-workload)
   - [Get a token for an MCP server](#get-a-token-for-an-mcp-server)
   - [Get a token from another authorization server (Workload Authorization Grant)](#get-a-token-from-another-authorization-server-workload-authorization-grant)
+  - [Carry a request through internal services (transaction tokens)](#carry-a-request-through-internal-services-transaction-tokens)
+  - [Get a token for another application (identity assertion)](#get-a-token-for-another-application-identity-assertion)
   - [Verify requests from personal agents](#verify-requests-from-personal-agents)
   - [Give an agent a cryptographic identity (AAuth)](#aauth-cryptographic-agent-identity)
   - [Verify AAuth tokens on a resource server](#verify-aauth-tokens-on-a-resource-server)
@@ -179,10 +181,10 @@ With an API key, `check` answers for the user who created the key. To ask about 
 
 ### An agent that asks before it acts
 
-Register the agent in the portal, then set `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET` and `LUMOAUTH_ORG_ID`.
+Set `LUMOAUTH_ORG_ID`. The first run prints a link, a code and a key fingerprint, and waits until you approve the agent in the portal. Later runs load the stored enrollment and ask nothing. No secret goes into an environment file.
 
 ```java
-LumoAgent agent = LumoAgent.fromEnvironment();
+LumoAgent agent = LumoAgent.enroll("email:send");   // the capabilities that the agent asks for
 
 agent.requireCapability("email:send");           // throws if the agent does not hold the capability
 agent.checkBudget();                             // throws when the agent has used today's budget
@@ -206,6 +208,7 @@ sendWire(ok.token());
 lumoauth:
   org-id: acme-corp
   api-key: ${LUMOAUTH_API_KEY}
+  audience: https://api.acme.com               # the Resource URI of this API; a token for another audience is refused
 ```
 
 ```java
@@ -216,7 +219,7 @@ class InvoiceService {
 }
 ```
 
-The [Spring Boot starter](#spring-boot-starter) section shows sign-in, bearer tokens and the other annotations.
+With `spring-boot-starter-oauth2-resource-server` on the classpath, every route of this application needs a LumoAuth access token for `https://api.acme.com`. The [Spring Boot starter](#spring-boot-starter) section shows sign-in, access tokens and the other annotations.
 
 ## Core concepts
 
@@ -263,7 +266,7 @@ The option exists wherever a base URL does:
 | Environment | `LUMOAUTH_CUSTOM_DOMAIN` |
 | Spring Boot starter | `lumoauth.custom-domain` |
 
-`JitContext`, `DelegationChain` and `AuthorizationCodeFlow` take the domain from the agent or the client that you give them. In the Spring Boot starter, the property reaches every bean: the clients, the introspector for bearer tokens, the registration for OIDC sign-in and the health indicator.
+`JitContext`, `DelegationChain` and `AuthorizationCodeFlow` take the domain from the agent or the client that you give them. In the Spring Boot starter, the property reaches every bean: the clients, the verifier for access tokens, the registration for OIDC sign-in and the health indicator.
 
 **AAuth keeps its issuer.** LumoAuth names the AAuth issuer with the platform address on every host: `https://app.lumoauth.dev/orgs/acme-corp/api/v1`. AAuth auth tokens carry that value in `iss`, and an agent addresses it as the audience, also when the organization has a custom domain. With a custom domain:
 
@@ -274,7 +277,7 @@ The option exists wherever a base URL does:
 ```java
 AAuthClient client = AAuthClient.builder()
     .agentIdentifier("https://my-agent.example.com")
-    .privateKeyPem(System.getenv("AGENT_PRIVATE_KEY"))
+    .privateKeyPem(System.getenv("LUMOAUTH_AGENT_PRIVATE_KEY"))
     .customDomain("auth.acme.com")
     .build();
 client.issuer();                                             // https://app.lumoauth.dev/orgs/acme-corp/api/v1
@@ -323,6 +326,7 @@ When a scope is missing, the SDK throws `LumoAuthPermissionDeniedException`. Its
 - **Records in, records out.** Request parameters are immutable records. Small ones have static factories and "wither" methods (`AbacCheck.of("document", "read").resourceId("doc-1")`). Large ones have builders.
 - **No field is lost.** Response records with an open shape implement `RawPayload`. Their `raw()` method returns every field that the server sent, including fields that are newer than the SDK.
 - **Unchecked exceptions.** Methods that answer yes or no (`check`, `isAllowed`, `hasCapability`) return a boolean. Methods named `require…` throw when the answer is no.
+- **An error is never permission.** A yes/no method returns true only when LumoAuth answers with the JSON boolean `"allowed": true`. An answer of another shape is false. A failed call throws, so the code behind the check does not run.
 - **Thread-safe clients.** `LumoAuth`, `LumoAgent` and `AAuthClient` are immutable and thread-safe. Build one per credential and share it.
 - **Generated routes.** `Routes.java` is generated from the shared [`sdk-contract`](../sdk-contract). The build checks it against the contract, so the SDK cannot drift from the server's API unnoticed.
 
@@ -363,7 +367,11 @@ A client needs an API key, a bearer token or a client ID with its client secret.
 
 | Builder method | What it sets | Default |
 |---|---|---|
-| `clientId(id)`, `clientSecret(secret)` | The agent's OAuth client credentials | `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET`; required |
+| `clientId(id)`, `clientSecret(secret)` | The agent's OAuth client credentials | `LUMOAUTH_AGENT_CLIENT_ID`, `LUMOAUTH_AGENT_CLIENT_SECRET` |
+| `privateKey(signer)`, `privateKeyPem(pem)`, `keyId(kid)` | The key of an agent with the Private key JWT identity type | `LUMOAUTH_AGENT_PRIVATE_KEY`, `LUMOAUTH_AGENT_KEY_ID` |
+| `apiKey(key)` | The key of an agent with the API key identity type. The key is the credential of every request to LumoAuth, and no call returns it. | `LUMOAUTH_AGENT_API_KEY` |
+| `profile(name)` | The stored enrollment that the agent loads when it gets no secret and no key | `LUMOAUTH_AGENT_PROFILE`, else `default` |
+| `home(path)` | The directory of LumoAuth's files on this machine | `LUMOAUTH_HOME`, else `~/.lumoauth` |
 | `orgId(slug)` | The organization slug | `LUMOAUTH_ORG_ID` |
 | `baseUrl(url)` | The LumoAuth URL | `LUMOAUTH_URL`, else `https://app.lumoauth.dev` |
 | `customDomain(domain)` | The organization's [custom domain](#use-a-custom-domain). It wins over `baseUrl`, and `orgId` is then not needed. | `LUMOAUTH_CUSTOM_DOMAIN` |
@@ -379,12 +387,19 @@ A client needs an API key, a bearer token or a client ID with its client secret.
 | `LUMOAUTH_ORG_ID` | `lumoauth.org-id` | Organization slug | required for org-scoped calls, unless a custom domain is set |
 | `LUMOAUTH_CUSTOM_DOMAIN` | `lumoauth.custom-domain` | The organization's [custom domain](#use-a-custom-domain) | none |
 | `LUMOAUTH_API_KEY` | `lumoauth.api-key` | Organization API key, sent as `X-API-Key` | none |
-| `AGENT_CLIENT_ID` | `lumoauth.agent.client-id` | Agent OAuth client ID | required for `LumoAgent` |
-| `AGENT_CLIENT_SECRET` | `lumoauth.agent.client-secret` | Agent OAuth client secret | required for `LumoAgent` |
+| `LUMOAUTH_AGENT_CLIENT_ID` | `lumoauth.agent.client-id` | The client ID that the agent sends to the token endpoint. For a registered agent this is the agent id. | none; an enrolled agent needs none |
+| `LUMOAUTH_AGENT_CLIENT_SECRET` | `lumoauth.agent.client-secret` | The agent's client secret | none |
+| `LUMOAUTH_AGENT_PRIVATE_KEY` | `lumoauth.agent.private-key` | PEM private key of an agent with the Private key JWT identity type | none |
+| `LUMOAUTH_AGENT_KEY_ID` | `lumoauth.agent.key-id` | The `kid` of that key | none |
+| `LUMOAUTH_AGENT_API_KEY` | `lumoauth.agent.api-key` | The key (`agk_...`) of an agent with the API key identity type. It replaces the client ID and the secret. | none |
+| `LUMOAUTH_AGENT_PROFILE` | `lumoauth.agent.profile` | Name of the [stored enrollment](#enroll-an-agent-with-a-code) that the agent loads | `default` |
+| `LUMOAUTH_HOME` | none | Directory of LumoAuth's files on this machine, such as stored enrollments | `~/.lumoauth` |
+| `LUMOAUTH_REPORT_USAGE` | `lumoauth.agent.report-usage` | `1` or `true`: the agent reports the model usage that you hand to `trackUsage` | off |
+| `LUMOAUTH_AUDIENCE` | `lumoauth.audience` | The Resource URI of an API that [accepts access tokens](#protect-an-api-with-access-tokens) | none |
 | `LUMOAUTH_CLIENT_ID` | `lumoauth.client-id` | Client ID of a confidential application, for the `lumo.poppy()` calls | required for `lumo.poppy()` |
 | `LUMOAUTH_CLIENT_SECRET` | `lumoauth.client-secret` | Client secret of that application | required for `lumo.poppy()` |
 
-Every LumoAuth SDK reads the first six variables, so one `.env` file serves services in several languages.
+Every LumoAuth SDK reads these names, so one `.env` file serves services in several languages. An option that you pass in code wins over the environment.
 
 ## Guides
 
@@ -415,7 +430,7 @@ detail.allowed(); detail.userId(); detail.context();
 
 `CheckOptions.withContext(Map)` passes extra context with the check, and `CheckOptions.forUser(id).context(Map)` combines both.
 
-`forUser` and `forAgent` name the subject that the check is about. The SDK sends it as `"subject": {"type": "user", "id": …}`. The user id is the LumoAuth user id: the `sub` claim of that user's tokens, not your application's own id or an email address. To ask about someone else, the caller needs the `authz:check` scope (an API key can hold it) or the `authz.check` permission. Without that right, LumoAuth answers 403 `INSUFFICIENT_PERMISSIONS`. An id that is not in your organization gets 404 `SUBJECT_NOT_FOUND`.
+`forUser` and `forAgent` name the subject that the check is about. The SDK sends it as `"subject": {"type": "user", "id": …}`. The user id is the LumoAuth user id: the `sub` claim of that user's tokens, not your application's own id or an email address. To ask about someone else, the caller needs the `authz:check` scope (an API key can hold it). Without that right, LumoAuth answers 403 `INSUFFICIENT_PERMISSIONS`. An id that is not in your organization gets 404 `SUBJECT_NOT_FOUND`.
 
 ### List a user's permissions
 
@@ -665,7 +680,7 @@ ClientAssertionSigner signer = ClientAssertionSigner.generate("ES256", "app-2026
 signer.jwks();             // register this public key set on the application
 signer.privateKeyPem();    // keep this in your secret store
 
-ClientAssertionSigner loaded = ClientAssertionSigner.fromPem(System.getenv("APP_PRIVATE_KEY"), "app-2026-11");
+ClientAssertionSigner loaded = ClientAssertionSigner.fromPem(System.getenv("LUMOAUTH_CLIENT_PRIVATE_KEY"), "app-2026-11");
 TokenResponse token = lumo.auth().clientCredentials(ClientAuthentication.privateKeyJwt(clientId, loaded), List.of());
 ```
 
@@ -741,7 +756,7 @@ AccessTokenClaims claims = verifier.verifyRequest(request.getMethod(), publicUrl
 claims.subject(); claims.scopes(); claims.agent(); claims.act(); claims.callerAgent();
 ```
 
-The verifier checks the `at+jwt` type, an asymmetric `alg` and its `kid`, the signature against the organization's keys (from discovery, cached for an hour; an unknown `kid` causes one refetch at most every 30 seconds), the issuer, `exp` and `nbf` with 60 seconds of skew, that `aud` contains your API, and that `token_use` is not `test`. A token with `cnf.jkt` must come with the `DPoP` scheme and a proof of that key for this method and URL; each proof is accepted once. `requireDpop(true)` refuses tokens that are not bound. A refusal throws `TokenVerificationException` with the code `invalid_token` or `invalid_dpop_proof` (401), or `jwks_fetch_failed` (503) when the keys cannot be read. Pass the public URL of the request, the one that the client used, also behind a proxy. Keep one verifier per API: it holds the key cache and the proof cache. Several replicas need a shared `DpopReplayCache`.
+The verifier checks the `at+jwt` type, an asymmetric `alg` and its `kid`, the signature against the organization's keys (from discovery, cached for an hour; an unknown `kid` causes one refetch at most every 30 seconds), the issuer, `exp` and `nbf` with 60 seconds of skew, that `aud` contains your API, and that `token_use` is not `test`. A token with `cnf.jkt` must come with the `DPoP` scheme and a proof of that key for this method and URL; each proof is accepted once. A proof is accepted when its `iat` is at most 60 seconds old and at most 60 seconds ahead, and when its `jti` has 16 to 512 characters. `dpopProofMaxAge(Duration)` allows an older proof, up to 300 seconds; a longer time throws `LumoAuthConfigException` when the verifier is built. The verifier remembers each `jti` for the whole time in which the proof would be accepted, for each key. `requireDpop(true)` refuses tokens that are not bound. A refusal throws `TokenVerificationException` with the code `invalid_token` or `invalid_dpop_proof` (401), or `jwks_fetch_failed` (503) when the keys cannot be read. Pass the public URL of the request, the one that the client used, also behind a proxy. Keep one verifier per API: it holds the key cache and the proof cache. Several replicas need a shared `DpopReplayCache`.
 
 ### Spring Boot starter
 
@@ -773,16 +788,22 @@ lumoauth:
     # FAPI 2: private-key, key-id, key-algorithm, sign-requests, response-mode, dpop (see "A FAPI 2 sign-in")
 
   agent:                                   # creates a LumoAgent bean
-    client-id: ${AGENT_CLIENT_ID}
-    client-secret: ${AGENT_CLIENT_SECRET}
+    client-id: ${LUMOAUTH_AGENT_CLIENT_ID}
+    client-secret: ${LUMOAUTH_AGENT_CLIENT_SECRET}
+    # private-key and key-id in place of client-secret, for an agent with the Private key JWT identity type
+    # profile: default                     # in place of all three: the bean loads the enrollment that LumoAgent.enroll stored
+    # report-usage: true                   # the agent reports the usage that you hand to trackUsage
 
   aauth:                                   # creates an AAuthClient bean
     agent-identifier: https://my-agent.example.com
-    private-key-pem: ${AGENT_PRIVATE_KEY}
+    private-key-pem: ${LUMOAUTH_AGENT_PRIVATE_KEY}
+
+  audience: https://api.acme.com           # required to accept access tokens: the Resource URI of this API (LUMOAUTH_AUDIENCE)
 
   security:
-    bearer-tokens: true                    # resolve LumoAuth bearer tokens; needs oauth2-resource-server
-    permissions-as-authorities: false      # also add PERMISSION_<slug> authorities
+    required-scopes: [orders:read]         # every access token must carry these scopes
+    require-dpop: false                    # true: refuse a token that is not bound to a key
+    public-origin: https://api.acme.com    # the address that clients call, for an application behind a proxy
 ```
 
 Your IDE completes and documents every key, because the starter includes configuration metadata.
@@ -801,6 +822,13 @@ Your IDE completes and documents every key, because the starter includes configu
 | `lumoauth.login.rp-initiated-logout` | `true` | In the starter's `SecurityFilterChain`, sign-out also ends the LumoAuth session |
 | `lumoauth.login.post-logout-redirect-uri` | `{baseUrl}/` | Where LumoAuth sends the browser after sign-out. Register it as a post-logout redirect URI of the application. `{baseUrl}` is the address of your app |
 | `lumoauth.login.authorization-details` | none | RFC 9396 authorization details for each sign-in, as a JSON array such as `[{"type":"payment_initiation","actions":["initiate"]}]` |
+| `lumoauth.audience` | none | The Resource URI of this API. Required when the application accepts access tokens; see [Protect an API with access tokens](#protect-an-api-with-access-tokens) |
+| `lumoauth.security.bearer-tokens` | unset | `false`: accept no LumoAuth access tokens. `true`: accept them, and require the audience, also in an application that signs people in |
+| `lumoauth.security.required-scopes` | empty | Scopes that every access token must carry. A token without one of them gets 403 `insufficient_scope` |
+| `lumoauth.security.require-dpop` | `false` | Refuse every access token that is not DPoP-bound |
+| `lumoauth.security.public-origin` | none | The address that clients call. The starter builds the URL of a request from it when it checks a DPoP proof |
+| `lumoauth.security.resource-metadata-url` | none | The address of this API's protected resource metadata (RFC 9728). Every 401 then names it as `resource_metadata` in `WWW-Authenticate` |
+| `lumoauth.security.permissions-as-authorities` | `false` | Also add `PERMISSION_<slug>` authorities, for a token that also names LumoAuth's API in `aud` |
 | `lumoauth.security.role-authority-prefix` | `ROLE_` | Prefix for role authorities: a role becomes the prefix and its slug, such as `ROLE_editor` |
 | `lumoauth.security.capability-authority-prefix` | `CAPABILITY_` | Prefix for agent capability authorities |
 | `lumoauth.security.permission-authority-prefix` | `PERMISSION_` | Prefix for permission authorities |
@@ -812,7 +840,7 @@ Your IDE completes and documents every key, because the starter includes configu
 | `LumoAuth` bean | `LumoAuthAutoConfiguration` | always |
 | `LumoAgent` bean | `LumoAuthAutoConfiguration` | `lumoauth.agent.client-id` is set |
 | `AAuthClient` bean | `LumoAuthAutoConfiguration` | `lumoauth.aauth.agent-identifier` is set |
-| Bearer tokens resolved to a principal | `LumoAuthSecurityAutoConfiguration` | `spring-boot-starter-oauth2-resource-server` is on the classpath |
+| Access tokens verified for this API, and a default `SecurityFilterChain` for an API | `LumoAuthResourceServerAutoConfiguration` | `spring-boot-starter-oauth2-resource-server` is on the classpath; see [Protect an API with access tokens](#protect-an-api-with-access-tokens) |
 | `@RequirePermission`, the `@lumo` SpEL bean, a `PermissionEvaluator` | `LumoAuthSecurityAutoConfiguration` | Spring Security is on the classpath |
 | [`@RequirePoppySession`](#verify-requests-from-personal-agents) and the `PoppyVerification` handler parameter | `LumoAuthPoppyAutoConfiguration` | Spring MVC is on the classpath; verification needs `lumoauth.poppy.public-origin` |
 | OIDC sign-in and a default `SecurityFilterChain` | `LumoAuthLoginAutoConfiguration` | `spring-boot-starter-oauth2-client` is on the classpath and `lumoauth.login.client-id` is set |
@@ -820,44 +848,94 @@ Your IDE completes and documents every key, because the starter includes configu
 
 If you define your own bean of one of these types, the starter does not create its own. A `java.net.http.HttpClient` bean, when present, is used for every request. The security starters are optional: the starter never locks down an app unless you add Spring Security yourself.
 
-#### Protect an API with bearer tokens
+#### Protect an API with access tokens
 
-Add `spring-boot-starter-oauth2-resource-server`. A request with a LumoAuth access token then gets an authenticated principal. Its authorities come from LumoAuth's UserInfo answer for the token, so standard Spring Security rules work:
+Add `spring-boot-starter-oauth2-resource-server` and set the audience:
+
+```yaml
+lumoauth:
+  org-id: acme-corp
+  audience: https://api.acme.com     # or the environment variable LUMOAUTH_AUDIENCE
+```
+
+The audience is the Resource URI of your API. A client sends the same value as `resource` when it asks LumoAuth for a token, and the token carries it in `aud`. For a registered MCP server it is the server's Resource URI. Every route then needs an access token for that audience, and the handler gets an authenticated principal:
+
+```java
+@GetMapping("/orders")
+List<Order> orders(@AuthenticationPrincipal OAuth2AuthenticatedPrincipal caller) {
+    return orderService.listFor(caller.getName());   // the LumoAuth subject, from the verified token
+}
+```
+
+The starter verifies each token in your application, with the public keys of your organization. It accepts a token only when all of these hold:
+
+- the token is a signed JWT of the type `at+jwt`, and its signature fits a key of the organization;
+- `iss` is the issuer of the organization, and the token has not expired;
+- `aud` contains `lumoauth.audience`;
+- the token is not a test token from the portal;
+- a DPoP-bound token comes with the `DPoP` scheme and a valid proof for this request, and each proof is used once.
+
+A token for another audience is refused, also when LumoAuth signed it. This includes a token for LumoAuth's own API and a token for another API of your organization. The starter never asks UserInfo whether a token is valid, and it refuses an opaque token.
+
+**When the audience is required.** The starter accepts access tokens when `spring-boot-starter-oauth2-resource-server` is on the classpath and one of these holds:
+
+1. `lumoauth.audience` is set.
+2. `lumoauth.security.bearer-tokens` is `true`.
+3. Neither is set, the application has no browser sign-in (`lumoauth.login.client-id`), and it has no resource-server set-up of its own (an `OpaqueTokenIntrospector` or `JwtDecoder` bean, or a `spring.security.oauth2.resourceserver.*` address).
+
+In case 2 and case 3 the application does not start without an audience. The failure report names the property to set. There is no default audience, and no setting turns the audience check off. An application that only signs people in needs no audience and accepts no access tokens. `lumoauth.security.bearer-tokens=false` turns the support off in every case. An application with its own `SecurityFilterChain` that uses none of the starter's token beans also starts without an audience.
+
+Spring Boot's usual order applies to the value: a command-line argument or a system property wins over the environment variable `LUMOAUTH_AUDIENCE`, and the environment variable wins over `application.yml`.
+
+**What a refused request gets.**
+
+| Case | Answer |
+|---|---|
+| No `Authorization` header on a route that needs a token | 401 with `WWW-Authenticate: Bearer` |
+| A token that is not accepted | 401 with `WWW-Authenticate: Bearer error="invalid_token"` (`DPoP` for a bound token) |
+| A token without a scope of `lumoauth.security.required-scopes` | 403 with `error="insufficient_scope"` and the scope list |
+| The key set of the organization cannot be read | 503 with `temporarily_unavailable`; no token is accepted meanwhile |
+
+The answer never says which check failed, and it never repeats the token. The reason is in your application's log at the `DEBUG` level of `io.lumoauth.spring`.
+
+**The principal.** Its name is the `sub` claim. Its attributes are the verified claims of the token, such as `scope`, `client_id`, `is_agent`, `act` and `authorization_details`. The raw token is the credential of the `BearerTokenAuthentication`. The authorities also come from the claims, so standard Spring Security rules work:
 
 | Authority | When |
 |---|---|
-| `ROLE_<slug>` | For each role that the user holds, directly or through a group. The slug is the one that the portal shows, in lower case: the role `account-manager` gives `ROLE_account-manager`, which `hasRole("account-manager")` matches |
-| `ROLE_USER` | For every signed-in user |
+| `SCOPE_<scope>` | For each scope of the token: `hasAuthority("SCOPE_orders:read")` |
+| `ROLE_<slug>` | For each role in the token's `roles` claim. The slug is the one that the portal shows, in lower case: the role `account-manager` gives `ROLE_account-manager`, which `hasRole("account-manager")` matches |
+| `ROLE_USER` | For every signed-in user, when the token carries roles |
 | `ROLE_TENANT_ADMIN` | For a user who can open the organization portal |
-| `CAPABILITY_<slug>` | For each capability of an agent |
-| `PERMISSION_<slug>` | For each permission of the user, when `lumoauth.security.permissions-as-authorities` is `true` |
+| `CAPABILITY_<slug>` | For each value of the token's `capabilities` claim |
+| `PERMISSION_<slug>` | For each permission of the caller, when `lumoauth.security.permissions-as-authorities` is `true` and the token also names LumoAuth's API in `aud` |
 
-LumoAuth sends roles only to an application that turns on **User roles** in its JWT claims (**Applications → your application → Security → Token settings → JWT claims**). Without that setting, the principal has no role authorities. In the claim, LumoAuth names each role by an identifier, such as `ROLE_TENANT_ROLE_ACCOUNT-MANAGER`. The starter turns each identifier into one authority and never adds the prefix twice. `LumoAuthRoles.toAuthorities(...)` does the same for your own code, for example in a `GrantedAuthoritiesMapper` of a browser sign-in.
+LumoAuth puts roles in the tokens of an application that turns on **User roles** in its JWT claims (**Applications → your application → Security → Token settings → JWT claims**). Without that setting, the principal has no role authorities. In the claim, LumoAuth names each role by an identifier, such as `ROLE_TENANT_ROLE_ACCOUNT-MANAGER`. The starter turns each identifier into one authority and never adds the prefix twice. `LumoAuthRoles.toAuthorities(...)` does the same for your own code, for example in a `GrantedAuthoritiesMapper` of a browser sign-in.
+
+**Your own filter chain.** The starter's chain requires a token on every route. For other rules, define your own chain and add the `LumoAuthAccessTokens` bean to it:
 
 ```java
 @Bean
-SecurityFilterChain api(HttpSecurity http) throws Exception {
-    return http
-        .authorizeHttpRequests(a -> a
-            .requestMatchers("/admin/**").hasRole("account-manager")
-            .requestMatchers("/tools/search").hasAuthority("CAPABILITY_web:search")
-            .anyRequest().authenticated())
-        .oauth2ResourceServer(o -> o.opaqueToken(Customizer.withDefaults()))   // the starter supplies the introspector
-        .build();
-}
-
-@GetMapping("/api/me")
-String me(@AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) {
-    return principal.getName();   // the LumoAuth subject
+SecurityFilterChain api(HttpSecurity http, LumoAuthAccessTokens tokens) throws Exception {
+    http.authorizeHttpRequests(a -> a
+        .requestMatchers("/health").permitAll()
+        .requestMatchers("/admin/**").hasRole("account-manager")
+        .requestMatchers(HttpMethod.POST, "/orders").hasAuthority("SCOPE_orders:write")
+        .anyRequest().authenticated());
+    tokens.configure(http);            // the filter, the 401 and 403 answers, and no CSRF check for a request with a token
+    return http.build();
 }
 ```
+
+A chain that keeps Spring Security's `oauth2ResourceServer(o -> o.opaqueToken(Customizer.withDefaults()))` also works: the starter's `OpaqueTokenIntrospector` verifies the token by the same rules. Spring Security's filter passes no DPoP proof, so that chain refuses DPoP-bound tokens. Use `tokens.configure(http)` to accept them.
+
+**DPoP.** A token with `cnf.jkt` is bound to a key. The starter then requires `Authorization: DPoP <token>` and a `DPoP` header with a proof for the method and the URL of the request. The proof must be at most 60 seconds old and at most 60 seconds ahead, and its `jti` must have 16 to 512 characters. The starter keeps each proof's `jti` in memory for 120 seconds, so a proof works once in one process. Behind a proxy, set `lumoauth.security.public-origin` to the address that clients call. The starter then builds the URL from that address and the request path, and it does not read the `Host` header for it. `lumoauth.security.require-dpop=true` refuses every token that is not bound.
 
 #### Sign users in with LumoAuth
 
 Add `spring-boot-starter-oauth2-client` and set `lumoauth.login.client-id` and `client-secret`. The starter registers LumoAuth as an OIDC provider at `/oauth2/authorization/lumoauth`. It also adds a filter chain with four rules:
 
 - anonymous browsers are sent to sign in;
-- bearer tokens are accepted on the same app;
+- access tokens are accepted on the same app when `lumoauth.audience` is set;
 - the paths in `lumoauth.login.permit-all` are open to everyone;
 - sign-out at `/logout` revokes the tokens of the sign-in and also ends the person's LumoAuth session.
 
@@ -905,7 +983,7 @@ For an application with the FAPI 2 Advanced profile, the starter runs the whole 
 lumoauth:
   login:
     client-id: lumo_abc123
-    private-key: ${APP_PRIVATE_KEY}      # PEM; register its public key on the application
+    private-key: ${LUMOAUTH_CLIENT_PRIVATE_KEY}      # PEM; register its public key on the application
     key-id: app-2026-11
     key-algorithm: PS256                 # an RSA key; ES256 for a P-256 key
     use-par: true                        # push each request (RFC 9126)
@@ -931,7 +1009,7 @@ Spring Security 7.1 has DPoP support only for resource servers, so these client 
 
 #### Authorize methods
 
-The starter offers three styles. Each one asks LumoAuth at call time. A check runs with the caller's bearer token when there is one. Otherwise it runs with the API key, for the signed-in principal.
+The starter offers three styles. Each one asks LumoAuth at call time. A check runs with the application's API key and names the caller as the subject.
 
 ```java
 @RequirePermission("document.edit")                                   // RBAC: one permission
@@ -949,20 +1027,24 @@ public void delete(String id) { … }
 
 `@RequirePermission` checks all of the listed permissions by default (`Mode.ALL`). It also works on a class, and it needs only `spring-aop`, which every Spring Boot app has. The `@lumo` bean offers `can`, `canAll`, `canAny`, `relation`, `isViewer`, `isEditor`, `isOwner`, `abac` and `principal()` for templates and handlers.
 
-Which credential the checks use depends on how the user signed in:
-- **Bearer token** (`oauth2ResourceServer`): the checks run under the user's own token. They need no API key and no extra scope.
-- **OIDC browser login** (`lumoauth.login.*`): the checks run with the application's API key and name the signed-in user as the subject. The principal name is the `sub` claim, which is the LumoAuth user id; an `agent_<id>` sub becomes an agent subject. That API key needs the `authz:check` scope. Without it, every check is denied (403) and the reason is logged as a warning.
+Which credential the checks use:
+- **OIDC browser login** (`lumoauth.login.*`) and **an access token for your API** (`lumoauth.audience`): the checks run with the application's API key and name the caller as the subject. The principal name is the `sub` claim, which is the LumoAuth user id; an `agent_<id>` sub becomes an agent subject. That API key needs the `authz:check` scope. Without it, LumoAuth refuses the check, the request gets 502, and the reason is logged as a warning.
+- **An access token that also names LumoAuth's API in `aud`** and is not DPoP-bound: the checks run under the caller's own token. They need no API key.
 
-When LumoAuth refuses a check, the request gets a decision, never a 500:
+LumoAuth's own API does not accept a token that was issued for your API only. For that reason a check for such a caller needs the API key.
 
-| LumoAuth answers the check with | The request gets |
+Only an answer that says `allowed: true` lets a request pass. Otherwise the request gets:
+
+| What happened at LumoAuth | The request gets |
 |---|---|
 | 401, for the caller's own bearer token (expired, revoked, or bound to another API with `resource`) | 401 with a `WWW-Authenticate: Bearer` challenge; a browser is sent to sign in again |
-| 401 for the application's API key, or 403 (a missing scope or permission) | 403: the check is denied, and the reason is logged as a warning |
+| 403 for the caller's own token, or 404 for a subject that LumoAuth does not know | 403 |
+| No connection, a timeout, a status 5xx or 429 | 503 `temporarily_unavailable`, with LumoAuth's `Retry-After` when it is a whole number of seconds |
+| 401 or 403 for the application's API key, another 4xx, or an answer that could not be read | 502 `server_error` |
 
-An outage of LumoAuth, or another error, is not a decision: the exception reaches your error handling.
+The 503 and 502 answers carry `Cache-Control: no-store` and only the error code. The reason is logged as a warning. The starter throws `LumoAuthNoDecisionException` and answers it before the handler method runs. Declare your own `LumoAuthNoDecisionHandler` bean to write another body. A `LumoAuthConfigException` is not caught and gives a 500. No answer is kept: every check is a request, so a revoked permission stops working at the next request.
 
-ABAC checks (`@lumo.abac` and the three-argument `hasPermission`) work in another way. LumoAuth refuses the API key on the ABAC routes, so an ABAC check always sends the user's own access token as `Authorization: Bearer`. For a bearer request, the starter uses the incoming token. After an OIDC login, it uses the access token that Spring Security stored for the login (the `OAuth2AuthorizedClient`), and it refreshes that token when it has expired. The token needs the `abac:read` scope, so add it to the login scopes:
+ABAC checks (`@lumo.abac` and the three-argument `hasPermission`) work in another way. LumoAuth refuses the API key on the ABAC routes, so an ABAC check always sends the user's own access token as `Authorization: Bearer`. For a request with an access token, the starter uses the incoming token when the token also names LumoAuth's API in `aud`; a token for your API only gives `false`. After an OIDC login, it uses the access token that Spring Security stored for the login (the `OAuth2AuthorizedClient`), and it refreshes that token when it has expired. The token needs the `abac:read` scope, so add it to the login scopes:
 
 ```yaml
 lumoauth:
@@ -978,12 +1060,12 @@ With Actuator on the classpath, `/actuator/health/lumoauth` reports whether Lumo
 
 ### Build an AI agent
 
-An agent signs in with OAuth client credentials. `LumoAgent` fetches the token on first use. It refreshes the token 60 seconds before it expires, and concurrent callers share one refresh.
+An agent signs in with its own identity: an enrolled key, a client secret or a registered private key. `LumoAgent` fetches the token on first use. It refreshes the token 60 seconds before it expires, and concurrent callers share one refresh.
 
 ```java
 LumoAgent agent = LumoAgent.builder()
-    .clientId(System.getenv("AGENT_CLIENT_ID"))
-    .clientSecret(System.getenv("AGENT_CLIENT_SECRET"))
+    .clientId(System.getenv("LUMOAUTH_AGENT_CLIENT_ID"))
+    .clientSecret(System.getenv("LUMOAUTH_AGENT_CLIENT_SECRET"))
     .orgId("acme-corp")
     .scopes("agent:act", "documents:read")
     .build();
@@ -998,6 +1080,7 @@ verdict.decidedBy();                                  // "capability", "pdp" or 
 
 // LumoAuth does not see your model calls: report their tokens and cost so that
 // token and cost limits apply. The returned budget also refreshes checkBudget().
+// "Track model usage" below shows how the agent adds usage up and reports it for you.
 agent.reportUsage(response.usage().totalTokens(), 0.0042);
 
 AgentBudget budget = agent.budget();
@@ -1024,18 +1107,16 @@ When the budget is spent, LumoAuth refuses every metered call of the agent (Ask,
 
 A `LumoAgent` also exposes the namespaces with the agent's token: `agents()`, `approvals()`, `jit()`, `delegation()`, `mcp()` and `permissions()`. `agent.client()` returns the underlying `LumoAuth`.
 
-`ask` takes the W3C `traceparent` of your current span as a third argument. LumoAuth writes its trace ID into the audit entries of the decision, so they line up with your own trace. The SDK refuses a malformed value before it sends anything.
+An agent with the **API key** identity type has one value, its key. `LumoAgent.builder().apiKey(key).build()`, or `LUMOAUTH_AGENT_API_KEY`, sends the key as the bearer credential of every request to LumoAuth. The agent requests no token and sends no DPoP proof. These calls work with the key: `ask`, `isAllowed`, `capabilities`, `budget`, `approvals()`, `reportToolCalls`, `reportUsage`, the `jit()` task and request routes, `jit().redeem` with a grant ID, and the user authorization calls.
 
-```java
-agent.ask("files:delete", Map.of("path", "/finance/q4.xlsx"), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
-```
+The key does not expire, so the SDK never hands it out. `accessToken()`, `authenticate()` and `clientAuthentication()` throw `LumoAuthConfigException` for such an agent, `tokenType()` is null, and `usesApiKey()` is true. A call that needs the agent's OAuth access token also throws before any request: `mcpToken`, token exchange, `requestWorkloadGrant`, `requestTransactionToken`, a `DelegationChain` exchange, and `delegateOnBehalfOf` and `callWithEscalation` of a `JitContext`. A key is `agk_` followed by characters without a space; another value is a `LumoAuthConfigException` when the agent is built, and the message never shows the value. Give an agent one method: a secret, a private key and an API key together are a `LumoAuthConfigException`.
 
-An agent with the **Private key JWT** identity type has no secret. Give it its key, and every token request carries a new signed client assertion. Register `signer.jwks()` on the agent. `AGENT_PRIVATE_KEY` and `AGENT_KEY_ID` work as well.
+An agent with the **Private key JWT** identity type has no secret. Give it its key, and every token request carries a new signed client assertion. Register `signer.jwks()` on the agent. `LUMOAUTH_AGENT_PRIVATE_KEY` and `LUMOAUTH_AGENT_KEY_ID` work as well.
 
 ```java
 LumoAgent agent = LumoAgent.builder()
     .clientId("agt_0123456789abcdef")
-    .privateKey(ClientAssertionSigner.fromPem(System.getenv("AGENT_PRIVATE_KEY"), "agent-2026-11"))
+    .privateKey(ClientAssertionSigner.fromPem(System.getenv("LUMOAUTH_AGENT_PRIVATE_KEY"), "agent-2026-11"))
     .dpop(DpopProofSigner.generate())          // optional: bind every token of the agent to a key
     .build();
 agent.tokenType();                              // "DPoP" when the token is bound
@@ -1044,20 +1125,123 @@ agent.clientAuthentication();                   // how the agent authenticates, 
 
 With `dpop`, the client-credentials grant carries a DPoP proof, and every call presents the token as `DPoP` with a proof. `JitContext` and `DelegationChain` do the same. An agent for which LumoAuth issues only DPoP-bound tokens needs it.
 
-### Ask a human for approval
+#### Enroll an agent with a code
 
-Some actions need a person's approval first. `require` creates the approval and sends a push notification to the approver's phone. It then polls until the person answers, and it returns the result or throws.
+Enrollment gives an agent its identity without a secret in an environment file. The machine creates a key pair, a signed-in person approves the agent on a portal page, and the private key never leaves the machine.
 
 ```java
+LumoAgent agent = LumoAgent.enroll(EnrollOptions.capabilities("invoices:read", "invoices:send")
+    .orgId("acme-corp"));              // or LUMOAUTH_ORG_ID
+```
+
+The first run writes three lines to standard error and waits:
+
+```text
+To approve this agent, open https://app.lumoauth.dev/orgs/acme-corp/portal/agents/enroll?code=BCDF-GHJK
+Code: BCDF-GHJK
+Key fingerprint: 0wrS-NmDS-VqtN-9lFD. Approve only when the page shows the same fingerprint.
+```
+
+Open the link, compare the fingerprint, choose the capabilities and approve. The approver needs the permission to create agents. `enroll` then stores the enrollment and returns the agent. Every later run of `enroll` finds the stored enrollment, makes no request and returns the agent at once. `LumoAgent.builder().build()` loads the same enrollment, so only the first-run code needs `enroll`.
+
+A capability is written `<resource>:<action>`. A plain string asks for it as a read that starts ticked. LumoAuth grades each capability itself, and the approval page shows every one, so the approver decides what the agent gets. For a capability with its own risk level and label, add `capability(new EnrollmentCapability("invoices:send", "external", "Send invoices by email", false))`. `delegation(true)` asks to act on behalf of the person who approves.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `orgId`, `baseUrl`, `customDomain` | Where the agent enrolls | `LUMOAUTH_ORG_ID`, `LUMOAUTH_URL`, `LUMOAUTH_CUSTOM_DOMAIN` |
+| `name`, `hostLabel` | What the approval page shows | the program's name and the machine's name |
+| `profile` | The name of the stored enrollment, for a machine with more than one agent of an organization | `LUMOAUTH_AGENT_PROFILE`, else `default` |
+| `home` | The directory of LumoAuth's files | `LUMOAUTH_HOME`, else `~/.lumoauth` |
+| `onCode(code -> ...)` | Your own way to show the link, the code and the fingerprint | three lines on standard error |
+| `replace(true)` | Enroll again and replace the stored enrollment | `false` |
+
+An enrollment is two files in `~/.lumoauth/agents/<host of the LumoAuth URL>/<organization>/`: `<profile>.json` with public values, and `<profile>.key.pem` with the private key. On Linux and macOS the SDK creates the directories with mode 0700 and the files with mode 0600. It refuses a key file that the group or others can read, and the error names the file and `chmod 600`. The CLI and the other LumoAuth SDKs read and write the same files.
+
+An enrolled agent signs each token request with the stored key, and LumoAuth issues it DPoP-bound tokens only. The SDK creates the DPoP key in memory for each process, so you configure nothing for it. `agent.enrollment()` returns the stored public values.
+
+`enroll` raises `LumoAuthApprovalDeniedException` when the person refuses, and `LumoAuthApprovalTimeoutException` when nobody approves within the time that the code is valid. Call `enroll` where a person can see the output. An agent that has no credential and no stored enrollment does not start an enrollment by itself: its first call that needs a token throws `LumoAuthConfigException`, and the message names the values that it looked for.
+
+A tool that shows the code in its own interface uses the two requests directly: `lumo.agents().startEnrollment(request)` and `lumo.agents().pollEnrollment(start.enrollmentCode())`. The enrollment code is the secret of the flow. Use it for the poll only, and never show or log it.
+
+#### Report tool calls
+
+A receipt tells LumoAuth which tool the agent called, how the call was decided and how it ended. The audit trail then holds one entry per call. A receipt never holds arguments or results: `arguments(...)` keeps only a SHA-256 digest of them. The SDK sends receipts only when you call `reportToolCalls`.
+
+```java
+int recorded = agent.reportToolCalls(
+    ToolCallReceipt.of("github__create_issue", ToolCallReceipt.APPROVED)
+        .serverId("github").outcome(ToolCallReceipt.SUCCEEDED).durationMs(840)
+        .arguments(toolArguments).actionId(verdict.actionId()),           // verdict = agent.ask(...)
+    ToolCallReceipt.of("shell__exec", ToolCallReceipt.BLOCKED));          // a call that did not run: outcome not_run
+```
+
+The decision is `allowed`, `approved`, `denied`, `refused`, `expired` or `blocked`, and the outcome is `succeeded`, `failed` or `not_run`. `actionId(id)`, `taskId(id)` and `traceparent(value)` connect a receipt with the LumoAuth decision, the task and the trace of its call. `AgentAskResult.actionId()` is the ID of an Ask decision. A tool name may have 200 characters, and the SDK never shortens a name. The SDK checks every receipt before it sends the first request, and it sends a long list in requests of 50. It does not retry and keeps no queue, so a failed report throws and never changes the outcome of the tool call. `ToolCallReceipt.argumentsSha256(arguments)` gives the digest alone. Every LumoAuth SDK computes the same digest for the same arguments.
+
+#### Track model usage
+
+`reportUsage(tokens, costUsd)` sends one report. With usage tracking on, the agent adds the usage up and reports it for you:
+
+```java
+LumoAgent agent = LumoAgent.builder().reportUsage(true).build();     // or LUMOAUTH_REPORT_USAGE=1
+
+agent.trackUsage(response);                    // reads the token count of a model answer
+agent.trackUsage(1200, 0.0042);                // or a token count, with a cost in US dollars
+agent.flushUsage();                            // before the process ends
+```
+
+Usage tracking is off by default: an agent reports nothing about model usage unless you switch it on. With it off, `trackUsage` does nothing. With it on, the agent reports the pending total when its first usage is 60 seconds old, when it reaches 100,000 tokens, and when you call `flushUsage()`. A failed report is kept for the next one and never throws from `trackUsage`. The agent keeps token counts and a cost. It keeps no prompt, no answer and no reference to the model answer.
+
+`trackUsage(answer)` reads the usual shapes of a model answer: `usage.total_tokens`, `usage.input_tokens` plus `usage.output_tokens`, `usage.prompt_tokens` plus `usage.completion_tokens`, `usageMetadata.totalTokenCount`, and the two `usage_metadata` forms. The answer may be a `Map`, a Jackson `JsonNode`, or an object of a model SDK with accessor methods such as `usage().totalTokens()`. `UsageTracker.tokensFrom(answer)` returns the count alone.
+
+#### Ask a user who is somewhere else
+
+An agent can ask a named user for authorization while the user is not in front of the agent (CIBA, started by the agent). The user approves on their device, and for some requests a reviewer approves too. The agent then gets a short-lived JIT token for what was approved.
+
+```java
+UserAuthorizationToken token = agent.requireUserAuthorization(UserAuthorizationRequest
+    .forUser("ada@acme.com", Map.of("type", "email_access", "actions", List.of("send"), "identifier", "board@acme.com"))
+    .bindingMessage("Send Q3 report to board list"));
+
+token.accessToken(); token.expiresIn(); token.authorizationDetails();   // what was approved
+```
+
+`requireUserAuthorization` returns only when the request was approved and a token was issued. A refusal throws `LumoAuthApprovalDeniedException`, and an expired request throws `LumoAuthApprovalTimeoutException`. A second argument receives the text of each pending answer, which says whether the request waits for the user or for a reviewer. `startUserAuthorization` and `pollUserAuthorization` are the two steps for code that does its own waiting. The token has no refresh token, and a request works once.
+
+#### Trace context
+
+Every request that the SDK sends to LumoAuth carries a W3C `traceparent` header. LumoAuth writes the trace ID into the audit entries of the request, so they line up with your own trace. You write no code for it. The SDK takes the value from the first of these sources that gives a valid one:
+
+1. the `traceparent` argument of the one call, where the call has it (`ask`);
+2. the function that you set with `traceparentProvider(...)` on `LumoAuth.builder()` or `LumoAgent.builder()`;
+3. the current span of the OpenTelemetry API, when `io.opentelemetry:opentelemetry-api` is on your class path;
+4. a new trace that the SDK starts.
+
+```java
+agent.ask("files:delete", Map.of("path", "/finance/q4.xlsx"), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+
+LumoAgent traced = LumoAgent.builder().traceparentProvider(() -> myTracer.currentTraceparent()).build();
+
+String trace = TraceContext.newTraceparent();          // one trace for several calls
+TraceContext.traceIdOf(trace);                         // Optional: the 32-character trace ID, empty for an invalid value
+```
+
+An invalid value is never sent: the SDK skips it and asks the next source. One SDK call uses one trace ID for all of its requests, such as the create request and the polls of `approvals().require`, or the requests of `LumoAgent.enroll`. A `traceparent` header that you set yourself on a client or a request is kept. The SDK does not depend on OpenTelemetry: it reads the API only when your application has it, and it needs no OpenTelemetry SDK package.
+
+### Ask a human for approval
+
+Some actions need a person's approval first. `require` creates the approval and sends a push notification to the approver's phone. It then polls until the person answers, and it redeems one use of the approval. It returns only an approved result whose use LumoAuth counted, and it throws for every other outcome. The code after the call therefore runs only after an approval, and only once for each approval.
+
+```java
+Map<String, Object> arguments = Map.of("vendor", "INV-7741", "amount", "4500.00", "currency", "USD");
 try {
     ApprovalResult approval = agent.approvals().require(
         ApprovalRequest.builder("wire-2026-10-08-001", "Wire $4,500 to vendor INV-7741", "ada@acme.com")
             .impact(ApprovalImpact.HIGH)
-            .meta(Map.of("amount", 4500, "vendor", "INV-7741"))
+            .call("send_wire", arguments)          // the approval counts for this call only
             .build(),
         WaitOptions.of(Duration.ofSeconds(2), Duration.ofMinutes(3)));
 
-    wire(approval.token());                       // the approval token authorizes the action
+    sendWire(arguments);                          // approval.redemption() is the counted use
 } catch (LumoAuthApprovalDeniedException e) {
     notify("Ada declined: " + e.approval().reason());
 } catch (LumoAuthApprovalTimeoutException e) {
@@ -1072,6 +1256,41 @@ try {
 | `impact` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` | `MEDIUM` |
 | `WaitOptions` | poll interval and timeout | 1.5 seconds and 90 seconds |
 
+| Outcome | What `require` does |
+|---|---|
+| The person approved and LumoAuth counted the use | Returns the result with the approval token and `redemption()` |
+| The person approved and LumoAuth refused the use | Throws `LumoAuthApiException` with a `code()` such as `grant_used` or `call_mismatch` |
+| The person denied | Throws `LumoAuthApprovalDeniedException` |
+| The request ended with another status, an unknown status or no status | Throws `LumoAuthApprovalDeniedException`, and the message names the status |
+| The request expired, the wait ended first, or the waiting thread was interrupted | Throws `LumoAuthApprovalTimeoutException` |
+| The prompt reached no device | Throws `LumoAuthApprovalNotDeliveredException` and does not poll |
+| A call to LumoAuth failed | Throws `LumoAuthApiException` or `LumoAuthNetworkException` |
+
+The denial and the timeout carry the last state in `approval()`, so you can record it.
+
+`call(name, arguments)` binds the approval to one call. The SDK computes the digest of the name and the arguments and sends it with the request, so the person approves that call and LumoAuth refuses the approval for any other. The name has 1 to 128 characters, and the arguments are a `Map`, a record or a JSON object. `CallDigest.of(name, arguments)` returns the same digest (64 hexadecimal characters) for code that redeems by itself. Write an amount of money and an integer above 2^53 as a string, because a JSON number has more than one spelling.
+
+A third argument gets the created request before the wait starts. Use it to show the person where to answer:
+
+```java
+agent.approvals().require(request, WaitOptions.of(Duration.ofSeconds(2), Duration.ofMinutes(3)),
+    created -> show("Approve this action: " + created.approvalUrl()));
+```
+
+`redeem(false)` on the builder switches the redemption of `require` off. Use it for an approval with more than one use, and for code that runs the action in another process. That code then calls `approvals().redeem` right before each run.
+
+LumoAuth can limit how often an action runs and how many requests wait for a person. A 429 answer with the code `limit_exceeded` throws `LumoAuthLimitExceededException`, which carries `limit()` and `retryAfter()`. A 429 answer with the code `too_many_pending_approvals` throws `LumoAuthTooManyPendingApprovalsException`, which carries `scope()`, `maxPending()` and `pending()`. Both extend `LumoAuthRateLimitException`, and the SDK never repeats the request by itself.
+
+Call `requestAndWait` when you want the outcome as a value. It never redeems. It returns the result for the statuses `approved`, `denied`, `expired` and `pending` (the wait ended first). It throws as `require` does for everything else. Check the result before you act: `approved()` is true only for an approval.
+
+```java
+ApprovalResult outcome = agent.approvals().requestAndWait(request);
+if (!outcome.approved()) {
+    return "The wire was not sent: " + outcome.status();
+}
+wire(outcome.token());
+```
+
 To poll yourself, call `create`. It returns at once with a pending result. Later, `status(token)` reads the state, and `waitFor(token)` polls until the state changes. Another process can do this with the same token. If `waitFor` returns a pending result, the wait timed out. It does not mean that the person said no.
 
 Approvals need an agent credential. A test token from the portal is refused with 403 `test_token_not_accepted`.
@@ -1082,6 +1301,43 @@ Sometimes the push prompt reaches no device. Nobody can approve the action then,
 - **428 `no_enrolled_device`.** The user has no enrolled device, and the email could not be sent. `create` and `require` throw `LumoAuthApprovalNotDeliveredException` with the reason `no_enrolled_device`.
 
 In both cases, tell the user to check their email or install the LumoAuth app. Then try again. The exception also carries `taskId()` when the response has one.
+
+#### Approval by the agent's owner
+
+Leave the user out, and LumoAuth asks the owner of the agent. The owner answers in the LumoAuth app or on the page at `approvalUrl()`, so this form needs no enrolled phone.
+
+```java
+ApprovalResult approval = agent.approvals().require(
+    ApprovalRequest.builder("email-summary-doc-001", "Email the summary of doc-001 to the finance team").build());
+```
+
+`create` returns `delivery()` (how the request reached the person), `approvalUrl()` and `maxUses()`. `ApprovalRequest.builder(taskId, reason).onBehalfOf("ada@acme.com")` names another user, as the three-argument form does.
+
+#### State the action as facts and redeem the approval
+
+An approval can state the action as facts: a type, an identifier, an amount with its currency, and how many times the action may run. The person approves these facts. Write an amount as a string, because the SDK sends the object unchanged.
+
+```java
+ApprovalResult approval = agent.approvals().require(
+    ApprovalRequest.builder("refund-order-8841", "The customer reported a damaged item in order 8841")
+        .impact(ApprovalImpact.HIGH)
+        .expiresIn(300)
+        .authorizationDetails(Map.of("type", "refunds", "actions", List.of("create"),
+            "identifier", "order_8841", "amount", "50.00", "currency", "USD"))
+        .build());
+refund("order_8841", "50.00");                // require redeemed the amount: approval.redemption()
+```
+
+`require` redeems before it returns. For a request with a `call` it redeems the digest of the call. For a request whose facts hold an amount it redeems that amount and its currency, and LumoAuth compares them with the approved facts. For any other request it redeems one use.
+
+To redeem yourself, build the request with `redeem(false)` or use `requestAndWait`, and call `redeem` right before the action:
+
+```java
+ApprovalRedemption use = agent.approvals().redeem(approval.token(), ApprovalRedemptionRequest.forAmount("20.00", "USD"));
+refund("order_8841", "20.00");                // runs only when redeem returned
+```
+
+The status `approved` keeps its value, so code that reads only the status could run an action twice. `redeem` records one use, and it returns only when LumoAuth recorded it. Every other answer throws, and the action must not run: `LumoAuthApiException` with a `code()` such as `grant_used`, `amount_mismatch`, `call_mismatch` or `not_approved`, `LumoAuthApprovalDeniedException` for an answer that does not confirm the use, and `LumoAuthNetworkException` for a failed request. The SDK sends a redeem request once and never repeats it, because a second request spends a second use. `ApprovalRedemptionRequest.forCall(callSha256)` redeems an approval that is bound to one exact call, and `status(token)` shows `usesRemaining()` and `redeemableUntil()`.
 
 ### Use Just-in-Time permissions
 
@@ -1106,7 +1362,23 @@ The request is a set of RFC 9396 authorization details. A person must approve a 
 
 `callWithEscalation(method, url, body)` makes the call first. If the resource answers 403 with an `Insufficient-Authorization-Details` challenge, it requests those permissions, waits for the decision and retries once.
 
+An agent that splits its work opens a sub-task: `jit.createSubTask(parentTaskId, CreateTaskRequest.named("Summarize"))`, or `CreateTaskRequest.named(...).parentTaskId(id)` with `jit().createTask`. LumoAuth records the link between the two tasks, and `JitTask.parentTaskId()` returns it.
+
 The lower-level `jit()` namespace offers the same steps one by one: `createTask`, `request`, `status`, `token`, `completeTask` and `evaluateTask`. `jit().pending()` lists the requests that are pending review. It is for the people who review them: it needs a user access token with the `jit:approve` scope.
+
+#### Redeem a grant before the action
+
+A JIT token stays valid until it expires, so code that only checks the token could run an action more often than the grant allows. `jit().redeem` asks LumoAuth to count one use of the grant. Call it right before the action, and run the action only when it returns.
+
+```java
+// The code that holds the JIT token: the token is the credential of this one request.
+JitRedemption use = lumo.jit().redeem(JitRedemptionRequest.withToken(jitToken).call("create_refund", arguments));
+
+// The agent itself, with the ID of its grant:
+agent.jit().redeem(JitRedemptionRequest.forGrant(grantId).amount("50.00", "USD"));
+```
+
+`call(name, arguments)` sends the digest of the call, and `callSha256(digest)` sends a digest that you computed with `CallDigest.of`. `amount(value, currency)` takes the amount as a string and a currency code in upper case. With a JIT token the request carries no credential of the client and no DPoP proof. The SDK sends the request once and never repeats it. A refusal throws `LumoAuthApiException` with a `code()` such as `grant_used`, `call_mismatch`, `amount_mismatch`, `call_required`, `amount_required` or `grant_not_active`. A limit rule throws `LumoAuthLimitExceededException`, and an answer that does not confirm the use throws `LumoAuthApprovalDeniedException`.
 
 #### Verify a JIT token on your API
 
@@ -1277,7 +1549,7 @@ On both calls a deny is an answer, not an error. The result has `allowed() == fa
 - an unknown server throws `LumoAuthNotFoundException`;
 - too many requests throw `LumoAuthRateLimitException`.
 
-The SDK checks the input before it sends anything. The server ID and the tool must not be empty, and they must not contain `/`, `:`, `#` or `*`. A tool name has at most 80 characters. When a check fails, the SDK throws `LumoAuthValidationException`.
+The SDK checks the input before it sends anything. The server ID and the tool must not be empty, and they must not contain `/`, `:`, `#` or `*`. They must not contain a control character either, such as a line feed, a tab or DEL; a space is allowed. Each of the two has at most 80 bytes of UTF-8, which is the unit that LumoAuth counts here: a name with accented letters reaches the limit before 80 characters. The SDK never shortens a name. When a check fails, the SDK throws `LumoAuthValidationException`.
 
 ### Get a token from another authorization server (Workload Authorization Grant)
 
@@ -1315,6 +1587,44 @@ Three things to know:
 On a plain client the same calls are `lumo.auth().requestWorkloadGrant(subjectToken, audience)`, which takes the agent's access token, and `lumo.auth().redeemWorkloadGrant(grant, resource)`. `WorkloadGrantRequest` and `RedeemWorkloadGrantRequest` carry the options.
 
 **Your organization as the authorization server.** When your organization accepts the agents of another platform (the platform is registered under **AI Agents → Agents → Agent platforms**), an agent of that platform redeems its grant at your token endpoint. With this SDK that is `lumo.auth().redeemWorkloadGrant(grant, resource)` on a client that is configured for your organization, without `tokenEndpoint(...)`.
+
+### Carry a request through internal services (transaction tokens)
+
+The entry service of a call chain exchanges the token of an incoming request for a transaction token. The token lasts a few minutes and carries the user, the scope, the purpose and the requesting workload to the services behind the entry service. The organization turns the feature on.
+
+```java
+LumoAuth lumo = LumoAuth.fromEnvironment();           // LUMOAUTH_CLIENT_ID and LUMOAUTH_CLIENT_SECRET of the entry service
+TransactionToken txn = lumo.auth().requestTransactionToken(
+    TransactionTokenRequest.of(incomingAccessToken).purpose("schedule-meeting").scopes("calendar:read"));
+internalRequest.header("Txn-Token", txn.token());
+```
+
+An internal service verifies the token locally:
+
+```java
+TransactionTokenVerifier verifier = TransactionTokenVerifier.builder()
+    .issuer("https://app.lumoauth.dev/orgs/acme-corp/api/v1")          // or .customDomain("auth.acme.com")
+    .build();
+TransactionTokenClaims claims = verifier.verify(request.getHeader("Txn-Token"));
+claims.subject(); claims.purpose(); claims.scopes(); claims.requestingWorkload(); claims.transactionId();
+```
+
+The verifier checks the `txn_token+jwt` type, an asymmetric algorithm, the signature against the organization's keys, the issuer, the audience and the times. A refusal throws `TokenVerificationException`. A transaction token is not an access token: the SDK never sends it in an `Authorization` header, `AccessTokenVerifier` refuses it, and `TransactionTokenVerifier` refuses an access token. `scopes(...)` narrows the scope of the chain; without it the chain has the scope of the incoming token. An agent calls `agent.requestTransactionToken(...)` and authenticates as itself. Keep one verifier per service, because it holds the key cache.
+
+### Get a token for another application (identity assertion)
+
+With Cross App Access, an application gets an access token for another application without a second consent screen. It exchanges the user's ID token for an identity assertion (ID-JAG) that names the other application's authorization server, and it presents the assertion there. LumoAuth takes both roles, and the organization turns each one on.
+
+```java
+// At the organization where the user signed in:
+IdentityAssertion assertion = lumo.auth().requestIdentityAssertion(IdentityAssertionRequest
+    .of(idToken, "https://auth.wiki-app.example.com").scopes("mcp:read"));
+
+// At the organization of the other application (a LumoAuth client that is configured for it):
+TokenResponse token = wikiLumo.auth().redeemIdentityAssertion(assertion.assertion());
+```
+
+The audience is the issuer of the other authorization server, exactly as its discovery document publishes it. The SDK sends it unchanged, so a trailing slash counts. Both calls authenticate with the client ID and secret of the `LumoAuth` client, or with `client(ClientAuthentication)` on the request; without a client credential they throw `LumoAuthConfigException` before any request. An assertion works once and lasts a few minutes, and the SDK never sends it as a bearer token. The token answer has no refresh token: request a new assertion when the access token expires. With a DPoP signer on the client, `redeemIdentityAssertion` binds the access token to its key.
 
 ### Verify requests from personal agents
 
@@ -1553,7 +1863,7 @@ Keypair keypair = AAuthKeys.generateKeypair("key-1");      // Ed25519
 
 AAuthClient client = AAuthClient.builder()
     .agentIdentifier("https://my-agent.example.com")
-    .privateKeyPem(System.getenv("AGENT_PRIVATE_KEY"))
+    .privateKeyPem(System.getenv("LUMOAUTH_AGENT_PRIVATE_KEY"))
     .orgId("acme-corp")
     .build();
 
@@ -1614,6 +1924,8 @@ HttpResponse<byte[]> r = lumo.requestRaw("GET", lumo.orgPath("/export"), null);
 MyType typed           = lumo.request("GET", lumo.orgPath("/something"), null, MyType.class);
 ```
 
+An address is a path that starts with one `/` or a full `http(s)` URL. Any other value throws `LumoAuthValidationException` before a request: a path that starts with `//`, a value with a backslash in the path start or the host, and a value with a control character. The client sends its credential and its own headers only to the origin of its base URL or custom domain. A request to another origin goes out without them. A request that holds a credential or a body follows a redirect only on the same origin, also with an HTTP client of yours that follows redirects.
+
 `orgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. `apiClientConfig()` returns the base path, headers and HTTP client for the generated REST client (`io.lumoauth.client`). The generated Java client is `io.lumoauth:lumoauth-api-client` on Maven Central.
 
 ## Errors
@@ -1628,7 +1940,9 @@ LumoAuthException
 │   ├── LumoAuthPermissionDeniedException 403: the caller may not do this; requiredScopes() on a scope refusal
 │   ├── LumoAuthNotFoundException         404
 │   └── LumoAuthRateLimitException        429: retryAfter() is an Optional<Duration>
-│       └── LumoAuthBudgetExceededException   the agent has used its budget: 429 budget_exceeded, or checkBudget() (budget())
+│       ├── LumoAuthBudgetExceededException   the agent has used its budget: 429 budget_exceeded, or checkBudget() (budget())
+│       ├── LumoAuthLimitExceededException    a limit rule refused the use: 429 limit_exceeded (limit(), retryAfter())
+│       └── LumoAuthTooManyPendingApprovalsException  too many requests wait for a person: 429 too_many_pending_approvals (scope(), maxPending(), pending())
 ├── LumoAuthValidationException           bad input, or a response that the SDK cannot use (issues())
 ├── LumoAuthConfigException               missing or invalid configuration
 ├── LumoAuthNetworkException              transport failure; getCause() is the IOException
@@ -1652,6 +1966,8 @@ LumoAuthException
 | `LumoAuthApprovalTimeoutException` | `APPROVAL_TIMEOUT` |
 | `LumoAuthApprovalNotDeliveredException` | `APPROVAL_NOT_DELIVERED` |
 | `LumoAuthBudgetExceededException` | `budget_exceeded` for LumoAuth's 429, `BUDGET_EXCEEDED` from `checkBudget()` |
+| `LumoAuthLimitExceededException` | `limit_exceeded` |
+| `LumoAuthTooManyPendingApprovalsException` | `too_many_pending_approvals` |
 
 A scope refusal has the code `forbidden`, because the server's body sets `error: "forbidden"`. Check the exception type, not the code, to detect a denial.
 
@@ -1725,6 +2041,9 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `tokenExchange(TokenExchangeRequest)` | RFC 8693 token exchange |
 | `requestWorkloadGrant(subjectToken, audience[, scopes])`, `requestWorkloadGrant(WorkloadGrantRequest)` | Ask LumoAuth for a Workload Authorization Grant that names an agent at another authorization server |
 | `redeemWorkloadGrant(grant, resource)`, `redeemWorkloadGrant(RedeemWorkloadGrantRequest)` | Present a grant at a token endpoint and get an access token; the grant is the only credential |
+| `requestTransactionToken(subjectToken)`, `requestTransactionToken(TransactionTokenRequest)` | Exchange the token of an incoming request for a transaction token; verify it with `TransactionTokenVerifier.verify(token)` |
+| `requestIdentityAssertion(idToken, audience)`, `requestIdentityAssertion(IdentityAssertionRequest)` | Exchange a user's ID token for an identity assertion (ID-JAG) for another authorization server |
+| `redeemIdentityAssertion(assertion)`, `redeemIdentityAssertion(RedeemIdentityAssertionRequest)` | Present an identity assertion at this organization's token endpoint and get an access token |
 | `revoke(RevokeRequest)` | Revoke a token |
 | `userinfo([accessToken])` | Read the OpenID Connect UserInfo |
 | `deviceAuthorization(DeviceAuthorizationRequest)`, `pollDeviceToken(deviceCode, TokenPollOptions)` | The device flow (RFC 8628) |
@@ -1751,6 +2070,13 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `listConnections()`, `getConnectionToken(connectionId[, userId])` | Token Vault | agent |
 | `attest(agentId, attestationToken, scopes...)` | Workload attestation | none (the workload's OIDC token) |
 | `LumoAgent.clientAuthentication()`, `createClientAssertion()` | The agent's client authentication, a new assertion | agent |
+| `LumoAgent.enroll(EnrollOptions)`, `LumoAgent.enroll(capabilities...)`, `LumoAgent.enrollment()` | Enroll this machine's agent with a code, or load the stored enrollment | none (a person approves in the portal) |
+| `startEnrollment(EnrollmentRequest)`, `pollEnrollment(enrollmentCode)` | The two requests of an enrollment, for a tool with its own interface | none |
+| `reportUsage(tokens, costUsd)` | Report model usage once | agent |
+| `LumoAgent.trackUsage(tokens[, costUsd])`, `trackUsage(modelAnswer)`, `flushUsage()`, `reportsUsage()` | Add usage up and report it, when usage tracking is on | agent |
+| `reportToolCalls(receipts)` | Send tool-call receipts; returns how many LumoAuth recorded | agent |
+| `LumoAgent.startUserAuthorization(request)`, `pollUserAuthorization(authReqId)`, `requireUserAuthorization(request[, onPending])` | Ask a named user for authorization while the user is somewhere else | agent |
+| `LumoAgent.requestTransactionToken(subjectToken or request)` | A transaction token, with the agent as the client | agent |
 | `LumoAgent.requestWorkloadGrant(audience[, scopes])` | A Workload Authorization Grant for this agent at another authorization server | agent |
 | `LumoAgent.redeemWorkloadGrant(grant, resource)`, `redeemWorkloadGrant(RedeemWorkloadGrantRequest)` | An access token for a grant, from your organization or from the token endpoint that you name | none (the grant) |
 
@@ -1761,14 +2087,18 @@ The tables list each method, what it does and the credential that it needs. "Any
 | `create(ApprovalRequest)` | Open an approval and return at once. With no push device, the result has the status `email_fallback_sent` and no token. | agent |
 | `status(token)` | Read an approval's state | any |
 | `waitFor(token[, WaitOptions])` | Poll until the state changes or time runs out | any |
-| `require(ApprovalRequest[, WaitOptions])` | `create` plus `waitFor`; throws unless approved, and throws `LumoAuthApprovalNotDeliveredException` when the prompt reached no device | agent |
+| `redeem(token[, ApprovalRedemptionRequest])` | Record one use of an approved request right before the action. Returns only when LumoAuth recorded the use; never repeated by the SDK. | agent |
+| `require(ApprovalRequest[, WaitOptions[, onCreated]])` | Create an approval, wait, and redeem one use. Returns only an approved result with its `redemption()` and throws for every other outcome. | agent |
+| `requestAndWait(ApprovalRequest[, WaitOptions[, onCreated]])` | Create an approval and wait. Returns the outcome (`approved`, `denied`, `expired`, `pending`) as a value that the caller checks. It never redeems. | agent |
+| `CallDigest.of(name, arguments)` | The digest of one exact call (`call_sha256`), computed without a request | none |
 
 ### `lumo.jit()` and `JitContext`
 
 | Method | What it does | Credential |
 |---|---|---|
-| `createTask`, `completeTask`, `evaluateTask` | Manage a task | agent |
+| `createTask`, `completeTask`, `evaluateTask` | Manage a task; `CreateTaskRequest.parentTaskId(id)` makes a sub-task | agent |
 | `request(PermissionRequest)`, `status(id)`, `token(id)` | Request a permission, read its state, get its token | agent |
+| `redeem(JitRedemptionRequest)` | Record one use of a grant right before the action. Returns only when LumoAuth recorded the use; never repeated by the SDK. | the JIT token, or agent with the grant ID |
 | `pending()` | The requests that are pending review | user token with `jit:approve` |
 | `JitContext.requestPermission`, `call`, `callWithEscalation`, `close` | The task lifecycle in one object | agent |
 
@@ -1810,7 +2140,7 @@ In the Spring Boot starter: `@RequirePoppySession`, `RequirePoppySessionIntercep
 | `LumoAuthPermissionDeniedException` from `permissions().list()`, with `requiredScopes()` = `["authz:read"]` | The user token lacks `authz:read`, or you used an API key, which can never hold it. | Request `authz:read` at sign-in and call `list()` with the user's token. |
 | `LumoAuthPermissionDeniedException` with `requiredScopes()` = `["abac:read"]` or `["jit:approve"]` | The user token lacks that scope. | Allow the scope on the client and request it at sign-in. |
 | `agents().me()` returns an empty `capabilities` list | You called it with a user access token that lacks `authz:read`. | Request `authz:read`, or call `me()` with the agent's own credential. |
-| 403 `INSUFFICIENT_PERMISSIONS` when you check another user with `CheckOptions.forUser` | The API key or token lacks `authz:check`. | Give the API key the `authz:check` scope, or the key's owner the `authz.check` permission. |
+| 403 `INSUFFICIENT_PERMISSIONS` when you check another user with `CheckOptions.forUser` | The API key or token lacks `authz:check`. | Give the API key the `authz:check` scope. |
 | 404 `SUBJECT_NOT_FOUND` from `CheckOptions.forUser` | The id is not a LumoAuth user id in this organization, for example your application's own user id or an email address. | Pass the user's LumoAuth id: the `sub` claim of that user's tokens. |
 | 403 on every `@RequirePermission` check after an OIDC browser login | The checks use the application's API key, and the key lacks `authz:check`. | Give the API key the `authz:check` scope. |
 | 400 from `abac().checkBulk` | Older SDK versions sent `requests` instead of `checks`. | Upgrade the SDK. |
@@ -1818,7 +2148,7 @@ In the Spring Boot starter: `@RequirePoppySession`, `RequirePoppySessionIntercep
 | `invalid_grant` from token exchange | The declared token type does not match the token. Other causes: the subject user is deactivated or blocked, the subject agent is suspended, or the subject is a JIT task token. | Declare the right type (an ID token as `TOKEN_TYPE_ID_TOKEN`), and use an active user's access token. |
 | `invalid_request` when an agent exchanges a refresh token for a user | A refresh token is not accepted as the subject of an exchange on a user's behalf. | Send the user's access token or ID token instead. |
 | 403 `test_token_not_accepted` from approvals | The token is a portal test token. Test tokens work only for read and ask calls. | Use the agent's real credential. |
-| `LumoAuthValidationException` "the server did not return an approval_token" from `approvals().create` | The user has no enrolled device, so LumoAuth sent an email (202 `email_fallback_sent`) and created no approval token. | Ask the user to enroll the LumoAuth mobile app, then retry. |
+| `LumoAuthApprovalNotDeliveredException` from `approvals().require` or `requestAndWait` | The user has no enrolled push device, so LumoAuth sent an email notice (202 `email_fallback_sent`) and created no approval. | Ask the user to enroll the LumoAuth mobile app, then retry. |
 | 401 `invalid_token` from `jit().pending()` with an agent | Review endpoints accept only a person's session or user token. | Call `pending()` with a reviewer's user token that holds `jit:approve`. |
 | `LumoAuthConfigException` that names `poppy:verify`, from a `lumo.poppy()` call | The client has no client ID or no client secret. | Set `clientId` and `clientSecret` (`LUMOAUTH_CLIENT_ID`, `LUMOAUTH_CLIENT_SECRET`, or `lumoauth.client-id` and `lumoauth.client-secret`). |
 | `LumoAuthPermissionDeniedException` `insufficient_scope` from a `lumo.poppy()` call | The application lacks the `poppy:verify` scope. | In the portal, add `poppy:verify` to the application's allowed scopes. |
@@ -1837,7 +2167,7 @@ In the Spring Boot starter: `@RequirePoppySession`, `RequirePoppySessionIntercep
 | Minimum LumoAuth server API | 1.0.0 |
 | Java | 17, 21 and newer (CI tests on 17 and 21) |
 | Spring Boot | 4.x, built against 4.1 |
-| Runtime dependencies | `jackson-databind` only for the core; the starter adds `spring-boot-starter` |
+| Runtime dependencies | `jackson-databind` only for the core; the starter adds `spring-boot-starter`. The core reads the OpenTelemetry API when your application has it; it is an optional dependency. |
 | Java modules | Automatic-Module-Name `io.lumoauth` and `io.lumoauth.spring` |
 
 The SDK follows semantic versioning. Changes are listed in [CHANGELOG.md](CHANGELOG.md).

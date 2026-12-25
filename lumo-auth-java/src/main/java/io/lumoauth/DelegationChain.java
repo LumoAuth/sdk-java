@@ -110,6 +110,7 @@ public final class DelegationChain {
             .apiKey(null)
             .withoutCredential()
             .dpop(agent.dpop())
+            .traceparentProvider(agent.traceparentProvider())
             .build();
         this.resource = client.delegation();
     }

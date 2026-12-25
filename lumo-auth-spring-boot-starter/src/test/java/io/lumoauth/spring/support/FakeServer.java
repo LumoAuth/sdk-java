@@ -41,6 +41,11 @@ public final class FakeServer implements AutoCloseable {
             return new Reply(status, "", Map.of());
         }
 
+        /** No answer: the server closes the connection, and the client gets a network error. */
+        public static Reply drop() {
+            return new Reply(-1, "", Map.of());
+        }
+
         public Reply header(String name, String value) {
             Map<String, String> merged = new TreeMap<>(headers);
             merged.put(name, value);
@@ -152,6 +157,10 @@ public final class FakeServer implements AutoCloseable {
             Deque<Reply> queue = replies.get(path);
             reply = queue == null || queue.isEmpty() ? Reply.json(404, Map.of("error", "not_found", "message", "no reply for " + path))
                 : queue.size() > 1 ? queue.poll() : queue.peek();
+        }
+        if (reply.status() < 0) {
+            exchange.close();
+            return;
         }
         reply.headers().forEach((k, v) -> exchange.getResponseHeaders().set(k, v));
         byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);

@@ -158,6 +158,55 @@ class LumoAuthAbacUserTokenTest {
         });
     }
 
+    /** The refresh of the session's token fails with each answer; the result is what the ABAC check does. */
+    private void refreshFails(Reply tokenAnswer, java.util.function.Consumer<LumoAuthorization> expectation) {
+        server.on(ABAC, Reply.json(Map.of("allowed", true)));
+        server.on("/orgs/acme/api/v1/oauth/token", tokenAnswer);
+        InMemoryClientRegistrationRepository registrations = new InMemoryClientRegistrationRepository(registration());
+        InMemoryOAuth2AuthorizedClientService service = new InMemoryOAuth2AuthorizedClientService(registrations);
+        OAuth2AuthenticationToken login = oidcLogin();
+        service.saveAuthorizedClient(new OAuth2AuthorizedClient(registration(), "42",
+            new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "OLD_AT", Instant.now().minusSeconds(600), Instant.now().minusSeconds(300)),
+            new OAuth2RefreshToken("R1", Instant.now().minusSeconds(600))), login);
+        withClients(registrations, service).run(context -> {
+            signIn(login);
+            expectation.accept(context.getBean("lumo", LumoAuthorization.class));
+            // The check itself was never sent: there was no token for it.
+            assertThat(server.requests()).extracting(FakeServer.Recorded::path).containsOnly("/orgs/acme/api/v1/oauth/token");
+        });
+    }
+
+    @Test
+    void aRefusedRefreshTokenSendsThePersonToSignInAgain() {
+        refreshFails(Reply.json(400, Map.of("error", "invalid_grant", "error_description", "words of LumoAuth")), lumo ->
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> lumo.abac("document", "read", "d1"))
+                .isInstanceOf(org.springframework.security.authentication.InsufficientAuthenticationException.class)
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("words of LumoAuth")));
+    }
+
+    @Test
+    void anOutageDuringTheRefreshIsNoDenial() {
+        for (Reply outage : List.of(Reply.json(503, Map.of("error", "temporarily_unavailable")), Reply.json(500, "<html>"),
+            Reply.json(429, Map.of("error", "rate_limited")), Reply.drop())) {
+            refreshFails(outage, lumo ->
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> lumo.abac("document", "read", "d1")).as("status %s", outage.status())
+                    .isInstanceOfSatisfying(LumoAuthNoDecisionException.class, e -> assertThat(e.status()).isEqualTo(503)));
+        }
+    }
+
+    @Test
+    void aRefusedClientCredentialDuringTheRefreshIsNoDenial() {
+        for (Reply refusal : List.of(Reply.json(401, Map.of("error", "invalid_client", "error_description", "words of LumoAuth")),
+            Reply.json(400, Map.of("error", "unauthorized_client", "error_description", "words of LumoAuth")))) {
+            refreshFails(refusal, lumo ->
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> lumo.abac("document", "read", "d1")).as("status %s", refusal.status())
+                    .isInstanceOfSatisfying(LumoAuthNoDecisionException.class, e -> {
+                        assertThat(e.status()).isEqualTo(502);
+                        assertThat(e.getMessage()).doesNotContain("words of LumoAuth");
+                    }));
+        }
+    }
+
     @Test
     void missingOrExpiredOidcTokenDenies() {
         server.on(ABAC, Reply.json(Map.of("allowed", true)));

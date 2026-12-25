@@ -181,4 +181,69 @@ class McpToolAuthorizationTest {
         assertThat(agent.authorizeMcpTool(SERVER, "search").allowed()).isFalse();
         assertThat(server.last().header("Authorization")).isEqualTo("Bearer AGT");
     }
+
+    /** {@code authorization_cases} of the contract vector tool-names: 80 bytes of UTF-8, counted as LumoAuth counts. */
+    @Test
+    void theToolNameFollowsEveryAuthorizationCaseOfTheContract() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(io.lumoauth.support.ContractFiles.dir().isPresent(), "sdk-contract is not checked out");
+        com.fasterxml.jackson.databind.JsonNode cases =
+            io.lumoauth.support.ContractFiles.load("vectors/tool-names.json").get("authorization_cases");
+        assertThat(cases).hasSize(16);
+        // The cases with a control character are in the vector: a line feed, a tab, a carriage return, DEL and U+0085.
+        assertThat(cases).filteredOn(c -> c.get("tool").asText().chars().anyMatch(Character::isISOControl)).hasSize(5)
+            .allMatch(c -> !c.get("valid").asBoolean());
+        server.on(TOOL_PATH, Reply.json(toolBody(true)));
+        server.on(AGENT_PATH, Reply.json(agentBody(true)));
+        for (com.fasterxml.jackson.databind.JsonNode c : cases) {
+            String tool = c.get("tool").asText();
+            String name = c.path("why").asText(tool);
+            int before = server.requests().size();
+            if (c.get("valid").asBoolean()) {
+                assertThat(lumo.mcp().authorizeTool(SERVER, "user", "u-1", tool).allowed()).as(name).isTrue();
+                assertThat(lumo.agents().authorizeMcpTool(SERVER, tool).allowed()).as(name).isTrue();
+                // The name is sent as given: the SDK never shortens it.
+                assertThat(server.last().json()).as(name).containsEntry("tool", tool);
+                assertThat(server.requests()).hasSize(before + 2);
+            } else {
+                assertThatThrownBy(() -> lumo.mcp().authorizeTool(SERVER, "user", "u-1", tool)).as(name)
+                    .isInstanceOf(LumoAuthValidationException.class);
+                assertThatThrownBy(() -> lumo.agents().authorizeMcpTool(SERVER, tool)).as(name)
+                    .isInstanceOf(LumoAuthValidationException.class);
+                assertThat(server.requests()).as(name).hasSize(before);
+            }
+        }
+        // The server ID has the same limit, also counted in bytes.
+        assertThatThrownBy(() -> lumo.agents().authorizeMcpTool("\u00e4".repeat(41), "search"))
+            .isInstanceOf(LumoAuthValidationException.class);
+        assertThatThrownBy(() -> lumo.mcp().authorizeTool("s".repeat(81), "user", "u-1", "search"))
+            .isInstanceOf(LumoAuthValidationException.class);
+        // A control character is refused in the server ID too, and the message does not repeat the value.
+        for (String id : new String[] {"mcp\n1", "mcp\u00851", "mcp\u00001"}) {
+            assertThatThrownBy(() -> lumo.agents().authorizeMcpTool(id, "search"))
+                .isInstanceOf(LumoAuthValidationException.class).hasMessageContaining("control character")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain(id));
+            assertThatThrownBy(() -> lumo.mcp().authorizeTool(id, "user", "u-1", "search"))
+                .isInstanceOf(LumoAuthValidationException.class).hasMessageContaining("control character");
+        }
+    }
+
+    /** The other two places of the vector: the name of an approval's call (128 characters) and a receipt's tool (200). */
+    @Test
+    void theOtherLimitsOfAToolNameAreThoseOfTheContract() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(io.lumoauth.support.ContractFiles.dir().isPresent(), "sdk-contract is not checked out");
+        com.fasterxml.jackson.databind.JsonNode limits = io.lumoauth.support.ContractFiles.load("vectors/tool-names.json").get("limits");
+        assertThat(limits.get(0).get("max").asInt()).isEqualTo(io.lumoauth.resources.McpResource.MAX_TOOL_LENGTH);
+        int call = limits.get(1).get("max").asInt();
+        int receipt = limits.get(3).get("max").asInt();
+        assertThat(call).isEqualTo(io.lumoauth.model.ApprovalRequest.MAX_CALL_NAME_LENGTH);
+        // Characters, not bytes: 128 two-byte characters are a valid call name.
+        assertThat(io.lumoauth.model.ApprovalRequest.builder("t", "r").call("\u00e4".repeat(call), Map.of()).build().callSha256())
+            .hasSize(64);
+        assertThatThrownBy(() -> io.lumoauth.model.ApprovalRequest.builder("t", "r").call("a".repeat(call + 1), Map.of()).build()
+            .sentAuthorizationDetails()).isInstanceOf(LumoAuthValidationException.class);
+        assertThat(io.lumoauth.model.ToolCallReceipt.of("\u00e4".repeat(receipt), "allowed").toBody())
+            .containsEntry("tool", "\u00e4".repeat(receipt));
+        assertThatThrownBy(() -> io.lumoauth.model.ToolCallReceipt.of("a".repeat(receipt + 1), "allowed").toBody())
+            .isInstanceOf(LumoAuthValidationException.class);
+    }
 }

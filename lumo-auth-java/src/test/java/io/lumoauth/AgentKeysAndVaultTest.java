@@ -80,7 +80,7 @@ class AgentKeysAndVaultTest {
     void anAgentAuthenticatesWithOneMethod() {
         ClientAssertionSigner signer = ClientAssertionSigner.generate("ES256", null);
         assertThatThrownBy(() -> agent().clientSecret("s").privateKey(signer).build()).isInstanceOf(LumoAuthConfigException.class)
-            .hasMessageContaining("not both");
+            .hasMessageContaining("one of clientSecret, privateKey and apiKey");
         assertThatThrownBy(() -> agent().privateKeyPem(signer.privateKeyPem()).clientSecret("s").build())
             .isInstanceOf(LumoAuthConfigException.class);
         assertThat(agent().privateKeyPem(signer.privateKeyPem()).keyId("k").build().clientAuthentication().method())
@@ -208,7 +208,7 @@ class AgentKeysAndVaultTest {
     // ── traceparent ───────────────────────────────────────────────────
 
     @Test
-    void askSendsTheTraceparentAndRefusesAMalformedOne() {
+    void askSendsTheTraceparentAndNeverSendsAMalformedOne() {
         server.on(API + "/oauth/token", token("Bearer"));
         server.on(API + "/agents/ask", Reply.json(Map.of("allowed", true, "action", "a:b")));
         LumoAgent agent = agent().clientSecret("s").build();
@@ -216,12 +216,12 @@ class AgentKeysAndVaultTest {
         agent.ask("a:b", Map.of("id", "1"), trace);
         assertThat(server.last().header("traceparent")).isEqualTo(trace);
         assertThat(server.last().json()).containsEntry("action", "a:b");
-        int before = server.requests().size();
+        // A malformed value is never sent: the client starts a trace for the request (trace-context.json).
         for (String bad : List.of("garbage", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
             "00-00000000000000000000000000000000-00f067aa0ba902b7-01", "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01")) {
-            assertThatThrownBy(() -> agent.ask("a:b", null, bad)).as(bad).isInstanceOf(LumoAuthValidationException.class);
+            assertThat(agent.ask("a:b", null, bad).allowed()).as(bad).isTrue();
+            assertThat(server.last().header("traceparent")).as(bad).isNotEqualTo(bad).matches("^00-[0-9a-f]{32}-[0-9a-f]{16}-00$");
         }
-        assertThat(server.requests()).hasSize(before);
     }
 
     // ── Token vault ───────────────────────────────────────────────────

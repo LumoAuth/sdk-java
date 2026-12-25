@@ -14,6 +14,7 @@ public class LumoAuthRateLimitException extends LumoAuthApiException {
     }
 
     /** How long the server asked the client to wait, when it said. */
+    @Override
     public Optional<Duration> retryAfter() {
         return Optional.ofNullable(retryAfter);
     }

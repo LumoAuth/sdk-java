@@ -57,8 +57,19 @@ public final class RecordingHttpClient extends HttpClient {
         }
     }
 
+    /** A queued reply that stands for a host that cannot be reached: the request fails with a connection error. */
+    public static final Reply UNREACHABLE = new Reply(-1, "", Map.of());
+
     private final Deque<Reply> replies = new ArrayDeque<>();
     private final List<Sent> requests = new ArrayList<>();
+
+    private java.util.function.Function<Sent, Reply> responder;
+
+    /** Answers every request from a function of the request, in place of the queue. */
+    public synchronized RecordingHttpClient respondWith(java.util.function.Function<Sent, Reply> fn) {
+        this.responder = fn;
+        return this;
+    }
 
     /** Adds replies: each request consumes one. A request without a reply fails the test. */
     public synchronized RecordingHttpClient queue(Reply... sequence) {
@@ -83,17 +94,20 @@ public final class RecordingHttpClient extends HttpClient {
 
     @Override
     @SuppressWarnings("unchecked")
-    public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+    public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) throws java.io.IOException {
         Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         request.headers().map().forEach((name, values) -> headers.put(name, String.join(",", values)));
         Sent sent = new Sent(request.method(), request.uri().toString(), headers, body(request));
         Reply reply;
         synchronized (this) {
             requests.add(sent);
-            reply = replies.poll();
+            reply = responder != null ? responder.apply(sent) : replies.poll();
         }
         if (reply == null) {
             throw new AssertionError("no reply queued for " + sent.method() + " " + sent.url());
+        }
+        if (reply == UNREACHABLE) {
+            throw new java.net.ConnectException("connection refused (test)");
         }
         Map<String, List<String>> answerHeaders = new TreeMap<>();
         reply.headers().forEach((name, value) -> answerHeaders.put(name, List.of(value)));
@@ -104,7 +118,11 @@ public final class RecordingHttpClient extends HttpClient {
 
     @Override
     public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
-        return CompletableFuture.completedFuture(send(request, handler));
+        try {
+            return CompletableFuture.completedFuture(send(request, handler));
+        } catch (java.io.IOException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     @Override

@@ -110,6 +110,19 @@ class VerifiersTest {
     }
 
     @Test
+    void onlyTheTwoNamesOfTheAccessTokenTypePass() {
+        AccessTokenVerifier verifier = verifier();
+        for (String typ : new String[] {"at+jwt", "application/at+jwt"}) {
+            assertThat(verifier.verify(issuer.sign(Map.of("typ", typ), accessClaims(c -> { }))).subject()).as(typ).isEqualTo("agent_agt_1");
+        }
+        for (String typ : new String[] {"AT+JWT", "at+JWT", "application/AT+JWT", "application/jwt", "jwt", "at+jwt ", " at+jwt",
+            "application/at+jwt; charset=utf-8", "txn_token+jwt", "dpop+jwt", ""}) {
+            assertThatThrownBy(() -> verifier.verify(issuer.sign(Map.of("typ", typ), accessClaims(c -> { })))).as("typ '" + typ + "'")
+                .isInstanceOf(TokenVerificationException.class);
+        }
+    }
+
+    @Test
     void aDpopBoundTokenNeedsAProofOfItsKey() {
         DpopProofSigner dpop = DpopProofSigner.generate();
         String token = accessToken(c -> c.put("cnf", Map.of("jkt", dpop.thumbprint())));
@@ -145,6 +158,50 @@ class VerifiersTest {
         AccessTokenVerifier strict = AccessTokenVerifier.builder(RESOURCE).issuer(issuer.issuer)
             .keys(IssuerKeys.fixed(issuer.issuer, Jwks.of(issuer.key.publicJwk()))).requireDpop(true).build();
         assertThatThrownBy(() -> strict.verify(plain)).hasMessageContaining("not DPoP-bound");
+    }
+
+    @Test
+    void theAgeOfAProofCanBeLimited() {
+        DpopProofSigner dpop = DpopProofSigner.generate();
+        String token = accessToken(c -> c.put("cnf", Map.of("jkt", dpop.thumbprint())));
+        DpopProofSigner ninetySecondsAgo = DpopProofSigner.fromPem(dpop.privateKeyPem())
+            .clock(java.time.Clock.offset(java.time.Clock.systemUTC(), java.time.Duration.ofSeconds(-90)));
+        // The default accepts a proof of the last 60 seconds and refuses this one; the option allows up to 300.
+        AccessTokenVerifier wide = AccessTokenVerifier.builder(RESOURCE).issuer(issuer.issuer)
+            .dpopProofMaxAge(java.time.Duration.ofSeconds(300)).build();
+        wide.verifyRequest("POST", RESOURCE, "DPoP " + token, ninetySecondsAgo.createProof("POST", RESOURCE, token, null));
+        AccessTokenVerifier strict = verifier();
+        assertThatThrownBy(() -> strict.verifyRequest("POST", RESOURCE, "DPoP " + token,
+            ninetySecondsAgo.createProof("POST", RESOURCE, token, null))).hasMessageContaining("iat");
+        strict.verifyRequest("POST", RESOURCE, "DPoP " + token, dpop.createProof("POST", RESOURCE, token, null));
+        assertThatThrownBy(() -> AccessTokenVerifier.builder(RESOURCE).issuer(issuer.issuer).dpopProofMaxAge(java.time.Duration.ZERO).build())
+            .isInstanceOf(io.lumoauth.errors.LumoAuthConfigException.class);
+        // A longer time than LumoAuth's own 300 seconds is refused when the verifier is built.
+        assertThatThrownBy(() -> AccessTokenVerifier.builder(RESOURCE).issuer(issuer.issuer)
+            .dpopProofMaxAge(java.time.Duration.ofSeconds(301)).build())
+            .isInstanceOf(io.lumoauth.errors.LumoAuthConfigException.class);
+    }
+
+    @Test
+    void theReplayCacheIsBoundedAndNeverForgetsAValueEarly() {
+        java.util.concurrent.atomic.AtomicLong millis = new java.util.concurrent.atomic.AtomicLong(1_000_000);
+        java.time.Clock clock = new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public Instant instant() { return Instant.ofEpochMilli(millis.get()); }
+        };
+        InMemoryDpopReplayCache cache = new InMemoryDpopReplayCache(clock, 3);
+        assertThat(cache.add("a", 60)).isTrue();
+        assertThat(cache.add("b", 60)).isTrue();
+        assertThat(cache.add("c", 60)).isTrue();
+        // Full: a new value is refused, and a value that was seen is still known.
+        assertThat(cache.add("d", 60)).isFalse();
+        assertThat(cache.add("a", 60)).isFalse();
+        // After the values expire there is room again.
+        millis.addAndGet(61_000);
+        assertThat(cache.add("d", 60)).isTrue();
+        assertThat(cache.add("a", 60)).isTrue();
+        assertThatThrownBy(() -> new InMemoryDpopReplayCache(clock, 0)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

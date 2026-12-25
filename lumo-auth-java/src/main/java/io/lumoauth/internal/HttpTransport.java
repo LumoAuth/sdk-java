@@ -3,6 +3,7 @@ package io.lumoauth.internal;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.Routes;
 import io.lumoauth.TokenProvider;
+import io.lumoauth.TraceContext;
 import io.lumoauth.Version;
 import io.lumoauth.errors.LumoAuthApiException;
 import io.lumoauth.errors.LumoAuthConfigException;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -45,6 +47,7 @@ import javax.net.ssl.X509TrustManager;
  *       {@code error / code / error_description / message} out of JSON bodies;</li>
  *   <li>wraps transport failures in {@link LumoAuthNetworkException};</li>
  *   <li>decodes successful JSON responses;</li>
+ *   <li>adds the W3C {@code traceparent} header to every request to LumoAuth (see {@link TraceContext});</li>
  *   <li>decides how a route becomes a URL. On the platform host an organization's routes start
  *       with {@code /orgs/{orgId}}. On the organization's custom domain they do not: see
  *       {@link #customDomainPath}. {@link #resolve}, {@link #orgPath}, {@link #issuer} and the
@@ -72,20 +75,29 @@ public final class HttpTransport {
         Map<String, String> headers,
         String userAgent,
         String customDomain,
-        DpopProofSigner dpop
+        DpopProofSigner dpop,
+        Supplier<String> traceparentProvider
     ) {
+        /** A configuration without a function for the {@code traceparent} header. */
+        public Config(String baseUrl, String orgId, String apiKey, TokenProvider tokenProvider, Duration timeout,
+                      HttpClient httpClient, boolean skipCertValidation, Map<String, String> headers, String userAgent,
+                      String customDomain, DpopProofSigner dpop) {
+            this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent,
+                customDomain, dpop, null);
+        }
+
         /** A configuration without a DPoP signer. */
         public Config(String baseUrl, String orgId, String apiKey, TokenProvider tokenProvider, Duration timeout,
                       HttpClient httpClient, boolean skipCertValidation, Map<String, String> headers, String userAgent,
                       String customDomain) {
             this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent,
-                customDomain, null);
+                customDomain, null, null);
         }
 
         /** A configuration without a custom domain. */
         public Config(String baseUrl, String orgId, String apiKey, TokenProvider tokenProvider, Duration timeout,
                       HttpClient httpClient, boolean skipCertValidation, Map<String, String> headers, String userAgent) {
-            this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent, null, null);
+            this(baseUrl, orgId, apiKey, tokenProvider, timeout, httpClient, skipCertValidation, headers, userAgent, null, null, null);
         }
 
         /**
@@ -99,7 +111,8 @@ public final class HttpTransport {
                 + ", tokenProvider=" + io.lumoauth.model.Models.secret(tokenProvider)
                 + ", timeout=" + timeout + ", skipCertValidation=" + skipCertValidation
                 + ", headers=" + io.lumoauth.model.Models.names(headers) + ", userAgent=" + userAgent
-                + ", dpop=" + io.lumoauth.model.Models.secret(dpop) + "]";
+                + ", dpop=" + io.lumoauth.model.Models.secret(dpop)
+                + ", traceparentProvider=" + (traceparentProvider == null ? "absent" : "present") + "]";
         }
     }
 
@@ -119,6 +132,7 @@ public final class HttpTransport {
     private final Map<String, String> headers;
     private final String userAgent;
     private final DpopProofSigner dpop;
+    private final Supplier<String> traceparentProvider;
     /** The HTTP client's twin that follows no redirect; built for the first request that needs it. */
     private volatile HttpClient noRedirectClient;
 
@@ -141,6 +155,7 @@ public final class HttpTransport {
         this.userAgent = cfg.userAgent() == null || cfg.userAgent().isBlank() ? Version.userAgent() : cfg.userAgent();
         this.httpClient = cfg.httpClient() != null ? cfg.httpClient() : buildClient(this.timeout, cfg.skipCertValidation());
         this.dpop = cfg.dpop();
+        this.traceparentProvider = cfg.traceparentProvider();
     }
 
     private static HttpClient buildClient(Duration timeout, boolean skipCertValidation) {
@@ -217,13 +232,34 @@ public final class HttpTransport {
         return timeout;
     }
 
+    /** The function that the caller set for the {@code traceparent} header, or empty. */
+    public Optional<Supplier<String>> traceparentProvider() {
+        return Optional.ofNullable(traceparentProvider);
+    }
+
     /** The DPoP signer of this transport, or empty. With one, bearer tokens travel as DPoP-bound tokens. */
     public Optional<DpopProofSigner> dpop() {
         return Optional.ofNullable(dpop);
     }
 
-    /** The current bearer token from the provider, or empty when there is none. */
+    /**
+     * The current access token from the provider, or empty when there is none. The credential of an
+     * agent with an API key is not an access token: this method never returns it.
+     *
+     * @throws LumoAuthConfigException the client's credential is an agent API key
+     */
     public Optional<String> bearerToken() {
+        Optional<String> token = credentialToken();
+        if (token.isPresent() && token.get().startsWith("agk_")) {
+            throw new LumoAuthConfigException("this client authenticates with an agent API key and has no access token. "
+                + "The key works for the Ask API, capabilities, budget, approvals, receipts, usage reports and the JIT "
+                + "routes. A call that needs the agent's access token needs a client secret, a private key or an enrollment");
+        }
+        return token;
+    }
+
+    /** The value that authenticates this client at LumoAuth's own origin. It stays inside the transport. */
+    private Optional<String> credentialToken() {
         if (tokenProvider == null) {
             return Optional.empty();
         }
@@ -387,15 +423,46 @@ public final class HttpTransport {
      * Performs the request and returns the response untouched: transport failures
      * are wrapped, HTTP statuses are not interpreted.
      */
+    @SuppressWarnings("try")
     public HttpResponse<byte[]> sendRaw(String method, String pathOrUrl, ApiRequest request) {
         ApiRequest req = request == null ? ApiRequest.empty() : request;
-        String address = pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
-            ? pathOrUrl : baseUrl + requestPath(pathOrUrl);
+        // An address is a full URL or a path. Anything else, such as "@host/x", would change the host
+        // of the address when it is joined with the base URL.
+        String address;
+        if (pathOrUrl != null && pathOrUrl.chars().anyMatch(c -> c < 0x20 || c == 0x7f)) {
+            throw new LumoAuthValidationException("a request address must not hold a control character");
+        }
+        if (pathOrUrl != null && (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://"))) {
+            String authority = pathOrUrl.substring(pathOrUrl.indexOf("://") + 3).split("[/?#]", 2)[0];
+            if (authority.isEmpty() || authority.indexOf('\\') >= 0) {
+                throw new LumoAuthValidationException("a request address must name a host, without a backslash");
+            }
+            address = pathOrUrl;
+        } else if (pathOrUrl != null && pathOrUrl.startsWith("/") && !pathOrUrl.startsWith("//")
+            && pathOrUrl.indexOf('\\') < 0) {
+            address = baseUrl + requestPath(pathOrUrl);
+            // The joined address stays on the origin of the base URL, whatever the path holds.
+            if (!isOwnOrigin(address)) {
+                throw new LumoAuthValidationException("a request path must stay on the configured LumoAuth address");
+            }
+        } else {
+            throw new LumoAuthValidationException(
+                "a request address must be a path that starts with one \"/\" or a full http(s) URL");
+        }
         if (!req.queryParams().isEmpty()) {
             address += (address.contains("?") ? "&" : "?") + formEncode(req.queryParams());
         }
         final String target = address;
-        Attempt first = attempt(method, target, req, null);
+        // One scope for this request, for the token request that its credential may cause, and for a
+        // retry: they share one trace id. A caller with several requests opens the scope itself.
+        try (TraceContext.Scope scope = TraceContext.Scope.open()) {
+            return sendTraced(method, target, req);
+        }
+    }
+
+    private HttpResponse<byte[]> sendTraced(String method, String target, ApiRequest req) {
+        String traceparent = traceparentFor(req);
+        Attempt first = attempt(method, target, req, null, traceparent);
         if (!first.proofSent()) {
             return first.response();
         }
@@ -408,7 +475,7 @@ public final class HttpTransport {
         if (!wantsNonce(first.response())) {
             return first.response();
         }
-        Attempt second = attempt(method, target, req, fresh);
+        Attempt second = attempt(method, target, req, fresh, traceparent);
         second.response().headers().firstValue(DpopProofSigner.NONCE_HEADER).ifPresent(n -> dpop.setNonce(target, n));
         return second.response();
     }
@@ -417,7 +484,45 @@ public final class HttpTransport {
     private record Attempt(HttpResponse<byte[]> response, boolean proofSent) {
     }
 
-    private Attempt attempt(String method, String target, ApiRequest req, String nonce) {
+    /**
+     * The {@code traceparent} header of a request, or null when none is added: a request to another
+     * server, or a request on which the caller already set the header. The first valid value wins:
+     * the argument of the call, the caller's function, the current OpenTelemetry span, a new trace.
+     */
+    private String traceparentFor(ApiRequest req) {
+        if (req.isExternal()) {
+            return null;
+        }
+        for (String name : req.headerValues().keySet()) {
+            if (TraceContext.HEADER.equalsIgnoreCase(name)) {
+                return null;
+            }
+        }
+        for (String name : headers.keySet()) {
+            if (TraceContext.HEADER.equalsIgnoreCase(name)) {
+                return null;
+            }
+        }
+        String argument = TraceContext.Scope.adopt(req.traceparentValue());
+        if (argument != null) {
+            return argument;
+        }
+        String candidate = null;
+        if (traceparentProvider != null) {
+            try {
+                candidate = TraceContext.normalize(traceparentProvider.get());
+            } catch (RuntimeException e) {
+                // Tracing never fails a request: the next source is asked.
+                candidate = null;
+            }
+        }
+        if (candidate == null) {
+            candidate = CurrentSpan.traceparent();
+        }
+        return TraceContext.Scope.valueFor(candidate);
+    }
+
+    private Attempt attempt(String method, String target, ApiRequest req, String nonce, String traceparent) {
         // Client authentication is applied per attempt: a retry carries a new assertion or PoP.
         Map<String, String> form = req.formBody();
         Map<String, String> attemptHeaders = new LinkedHashMap<>(req.headerValues());
@@ -452,8 +557,13 @@ public final class HttpTransport {
         if (contentType != null) {
             builder.header("Content-Type", contentType);
         }
-        // The client's own headers: none for another server, and no credential where the request says so.
-        Map<String, String> merged = new LinkedHashMap<>(req.isExternal() ? Map.of() : headers);
+        // The client's own headers and its credential go only to the origin of the configured address.
+        boolean own = !req.isExternal() && isOwnOrigin(target);
+        if (!own) {
+            refuseAgentKeyElsewhere(form, attemptHeaders);
+        }
+        refuseAgentKeyAsToken(form);
+        Map<String, String> merged = new LinkedHashMap<>(own ? headers : Map.of());
         if (req.isNoCredentials()) {
             merged.keySet().removeIf(HttpTransport::isCredentialHeader);
         }
@@ -464,7 +574,10 @@ public final class HttpTransport {
                 builder.setHeader(k, v);
             }
         });
-        String boundToken = injectCredentials(builder, merged, req);
+        if (traceparent != null) {
+            builder.setHeader(TraceContext.HEADER, traceparent);
+        }
+        String boundToken = own ? injectCredentials(builder, merged, req) : null;
         boolean proofSent = false;
         if (dpop != null && (boundToken != null || req.wantsDpopProof())) {
             builder.setHeader("DPoP", dpop.createProof(verb, target, boundToken, nonce));
@@ -472,8 +585,19 @@ public final class HttpTransport {
         }
 
         try {
-            HttpClient client = req.isExternal() ? noRedirectClient() : httpClient;
-            return new Attempt(client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray()), proofSent);
+            HttpRequest built = builder.build();
+            // A request with a credential or a body is never sent on to another address by a redirect.
+            boolean guarded = !own || contentType != null || !merged.isEmpty()
+                || built.headers().firstValue("Authorization").isPresent()
+                || built.headers().firstValue("X-API-Key").isPresent()
+                || built.headers().firstValue("DPoP").isPresent();
+            HttpClient client = guarded ? noRedirectClient() : httpClient;
+            HttpResponse<byte[]> response = client.send(built, HttpResponse.BodyHandlers.ofByteArray());
+            if (client != httpClient && !req.isExternal() && !proofSent) {
+                // The caller's client follows redirects: this request follows the ones that stay on its origin.
+                response = followOnSameOrigin(client, built, response);
+            }
+            return new Attempt(response, proofSent);
         } catch (IOException e) {
             throw new LumoAuthNetworkException("request to " + target + " failed: " + e.getMessage(), e);
         } catch (InterruptedException e) {
@@ -510,7 +634,7 @@ public final class HttpTransport {
                 return null;
             }
         }
-        Optional<String> bearer = bearerToken();
+        Optional<String> bearer = credentialToken();
         if (bearer.isPresent()) {
             if (dpop != null) {
                 builder.setHeader("Authorization", "DPoP " + bearer.get());
@@ -525,6 +649,94 @@ public final class HttpTransport {
             builder.setHeader("X-API-Key", apiKey);
         }
         return null;
+    }
+
+    /**
+     * Follows the redirects of a request that holds a credential or a body, for as long as they stay
+     * on the origin of the request. The answer of a redirect to another origin is returned as it is,
+     * so the credential and the body never reach that origin.
+     */
+    private static HttpResponse<byte[]> followOnSameOrigin(HttpClient client, HttpRequest request, HttpResponse<byte[]> first)
+        throws IOException, InterruptedException {
+        HttpRequest current = request;
+        HttpResponse<byte[]> response = first;
+        for (int hop = 0; hop < 5; hop++) {
+            int status = response.statusCode();
+            String location = response.headers().firstValue("Location").orElse(null);
+            if (location == null || !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
+                return response;
+            }
+            URI next;
+            try {
+                next = current.uri().resolve(location);
+            } catch (IllegalArgumentException e) {
+                return response;
+            }
+            String from = origin(current.uri().toString());
+            if (from == null || !from.equals(origin(next.toString()))) {
+                return response;
+            }
+            boolean keepsMethod = status == 307 || status == 308 || current.method().equals("GET") || current.method().equals("HEAD");
+            current = keepsMethod
+                ? HttpRequest.newBuilder(current, (name, value) -> true).uri(next).build()
+                : HttpRequest.newBuilder(current, (name, value) -> !name.equalsIgnoreCase("Content-Type")).uri(next).GET().build();
+            response = client.send(current, HttpResponse.BodyHandlers.ofByteArray());
+        }
+        return response;
+    }
+
+    /** Is an address on the origin (scheme, host and port) of the configured base URL or custom domain? */
+    private boolean isOwnOrigin(String address) {
+        String wanted = origin(baseUrl);
+        return wanted != null && wanted.equals(origin(address));
+    }
+
+    /** The origin of an http(s) address in one spelling, or null for an address that has none. */
+    static String origin(String address) {
+        URI uri;
+        try {
+            uri = new URI(address).parseServerAuthority();
+        } catch (java.net.URISyntaxException | NullPointerException e) {
+            return null;
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost();
+        if (host == null || host.isEmpty() || !(scheme.equals("https") || scheme.equals("http"))) {
+            return null;
+        }
+        int port = uri.getPort() != -1 ? uri.getPort() : scheme.equals("https") ? 443 : 80;
+        return scheme + "://" + host.toLowerCase(Locale.ROOT) + ":" + port;
+    }
+
+    private static final String AGENT_KEY_PREFIX = "agk_";
+
+    /** An agent API key is a credential for LumoAuth alone: it is never sent to another server. */
+    private static void refuseAgentKeyElsewhere(Map<String, String> form, Map<String, String> requestHeaders) {
+        boolean found = form != null && form.values().stream().anyMatch(v -> v != null && v.startsWith(AGENT_KEY_PREFIX));
+        for (Map.Entry<String, String> header : requestHeaders.entrySet()) {
+            String value = header.getValue() == null ? "" : header.getValue().strip();
+            int space = value.indexOf(' ');
+            String credential = space < 0 ? value : value.substring(space + 1).strip();
+            found |= isCredentialHeader(header.getKey()) && credential.startsWith(AGENT_KEY_PREFIX);
+        }
+        if (found) {
+            throw new LumoAuthConfigException("an agent API key is sent only to LumoAuth. This call needs the agent's OAuth "
+                + "access token: give the agent a client secret, a private key or an enrollment");
+        }
+    }
+
+    /** An agent API key is never the subject or the actor of a token exchange. */
+    private static void refuseAgentKeyAsToken(Map<String, String> form) {
+        if (form == null) {
+            return;
+        }
+        for (String member : new String[] {"subject_token", "actor_token", "assertion"}) {
+            String value = form.get(member);
+            if (value != null && value.startsWith(AGENT_KEY_PREFIX)) {
+                throw new LumoAuthConfigException("an agent API key is never sent as " + member + ". This call needs the "
+                    + "agent's OAuth access token: give the agent a client secret, a private key or an enrollment");
+            }
+        }
     }
 
     private static boolean isCredentialHeader(String name) {
@@ -590,7 +802,7 @@ public final class HttpTransport {
             }
             message = "HTTP " + status + " - " + trimmed;
         }
-        Duration retryAfter = status == 429
+        Duration retryAfter = status == 429 || status >= 500
             ? parseRetryAfter(response.headers().firstValue("Retry-After").orElse(null)) : null;
         return LumoAuthApiException.of(status, code, message, parsed, retryAfter);
     }

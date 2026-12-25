@@ -2,7 +2,7 @@
 
 Spring Boot 4 auto-configuration for the LumoAuth Java SDK: `io.lumoauth:lumo-auth-spring-boot-starter`. It is built against Spring Boot 4.1 and brings in `lumo-auth-java`.
 
-The starter creates the SDK clients as beans. It can also sign users in, accept LumoAuth bearer tokens, check permissions on your methods and verify the requests that personal agents send to your API. The [Spring Boot section](../README.md#spring-boot-starter) of the repository README covers each feature in detail.
+The starter creates the SDK clients as beans. It can also sign users in, accept LumoAuth access tokens for your API, check permissions on your methods and verify the requests that personal agents send to your API. The [Spring Boot section](../README.md#spring-boot-starter) of the repository README covers each feature in detail.
 
 ## Install
 
@@ -38,13 +38,27 @@ class InvoiceService {
 }
 ```
 
-An organization with its own domain sets `lumoauth.custom-domain: auth.acme.com` in place of `url` and `org-id`. Every bean then uses the domain: the clients, the introspector for bearer tokens, the registration for sign-in and the health indicator. No path has an `/orgs/...` segment, and the OAuth and OpenID Connect issuer is the bare domain. The AAuth issuer keeps the platform form: the `AAuthClient` bean reads it from the AAuth issuer metadata document, or takes `lumoauth.aauth.issuer`. See [Use a custom domain](../README.md#use-a-custom-domain).
+An organization with its own domain sets `lumoauth.custom-domain: auth.acme.com` in place of `url` and `org-id`. Every bean then uses the domain: the clients, the verifier for access tokens, the registration for sign-in and the health indicator. No path has an `/orgs/...` segment, and the OAuth and OpenID Connect issuer is the bare domain. The AAuth issuer keeps the platform form: the `AAuthClient` bean reads it from the AAuth issuer metadata document, or takes `lumoauth.aauth.issuer`. See [Use a custom domain](../README.md#use-a-custom-domain).
 
 The `lumoauth.url`, `org-id`, `custom-domain` and `api-key` properties also bind from `LUMOAUTH_URL`, `LUMOAUTH_ORG_ID`, `LUMOAUTH_CUSTOM_DOMAIN` and `LUMOAUTH_API_KEY`. The `client-id` and `client-secret` properties bind from `LUMOAUTH_CLIENT_ID` and `LUMOAUTH_CLIENT_SECRET`.
 
-With a bearer token, `@RequirePermission` checks run under the user's own token. After an OIDC browser login, they run with the API key and name the signed-in user, so the API key needs the `authz:check` scope.
+## Accept access tokens on your API
 
-ABAC checks (`@lumo.abac` and `hasPermission(#id, 'type', 'action')`) never use the API key, because LumoAuth refuses it on the ABAC routes. They send the user's own access token as a bearer token. With a bearer request, that is the incoming token. After an OIDC login, it is the access token that Spring Security stored for the login, refreshed when it has expired. That token needs the `abac:read` scope, so the login scopes must include it:
+Add `spring-boot-starter-oauth2-resource-server` and set the audience of your API:
+
+```yaml
+lumoauth:
+  org-id: acme-corp
+  audience: https://api.acme.com     # or the environment variable LUMOAUTH_AUDIENCE
+```
+
+The audience is the Resource URI of your API: the value that a client sends as `resource` when it asks for a token. The starter verifies each access token in your application (signature, issuer, expiry, token type and audience). It refuses a token for another audience, also when LumoAuth signed it, and it never asks UserInfo whether a token is valid. A DPoP-bound token needs the `DPoP` scheme and a valid proof. Set `lumoauth.security.resource-metadata-url` to the address of your API's protected resource metadata (RFC 9728), and every 401 names it as `resource_metadata` in `WWW-Authenticate`.
+
+The audience is required as soon as the application accepts access tokens. An API without `lumoauth.audience` does not start, and the failure report names the property. An application that only signs people in (`lumoauth.login.client-id`) needs no audience and accepts no access tokens. `lumoauth.security.bearer-tokens=false` turns the support off. The guide [Protect an API with access tokens](../README.md#protect-an-api-with-access-tokens) gives the exact rule, the answers to a refused request, the authorities of the principal and the set-up for your own `SecurityFilterChain` (`LumoAuthAccessTokens.configure(http)`).
+
+`@RequirePermission` checks run with the API key and name the caller, for an access token and for an OIDC browser login. The API key needs the `authz:check` scope.
+
+ABAC checks (`@lumo.abac` and `hasPermission(#id, 'type', 'action')`) never use the API key, because LumoAuth refuses it on the ABAC routes. They send the user's own access token as a bearer token. With a request that carries an access token, that is the incoming token when it also names LumoAuth's API in `aud`. After an OIDC login, it is the access token that Spring Security stored for the login, refreshed when it has expired. That token needs the `abac:read` scope, so the login scopes must include it:
 
 ```yaml
 lumoauth:
@@ -110,12 +124,13 @@ The guide [Verify requests from personal agents](../README.md#verify-requests-fr
 | Auto-configuration | Provides | Needs on the classpath |
 |---|---|---|
 | `LumoAuthAutoConfiguration` | `LumoAuth`, `LumoAgent` and `AAuthClient` beans | nothing extra |
-| `LumoAuthSecurityAutoConfiguration` | An `OpaqueTokenIntrospector` for LumoAuth bearer tokens, the `@lumo` SpEL bean, a `PermissionEvaluator` and `@RequirePermission` | Spring Security, plus `spring-boot-starter-oauth2-resource-server` for bearer tokens |
+| `LumoAuthSecurityAutoConfiguration` | The `@lumo` SpEL bean, a `PermissionEvaluator` and `@RequirePermission` | Spring Security |
+| `LumoAuthResourceServerAutoConfiguration` | Verification of access tokens for `lumoauth.audience`: the `LumoAuthAccessTokens` bean, an `AccessTokenVerifier`, an `OpaqueTokenIntrospector` and a default `SecurityFilterChain` for an API | Spring Security and `spring-boot-starter-oauth2-resource-server` |
 | `LumoAuthLoginAutoConfiguration` | The `ClientRegistration` "lumoauth" and a default `SecurityFilterChain` | `spring-boot-starter-oauth2-client` |
 | `LumoAuthHealthAutoConfiguration` | `/actuator/health/lumoauth` | Spring Boot Actuator |
 | `LumoAuthPoppyAutoConfiguration` | `@RequirePoppySession` and the `PoppyVerification` handler parameter | Spring MVC |
 
-The security dependencies are optional. Add `spring-boot-starter-oauth2-client` for sign-in, and `spring-boot-starter-oauth2-resource-server` for bearer tokens. The matching auto-configuration then turns on. If you define your own bean of a provided type, the starter does not create one.
+The security dependencies are optional. Add `spring-boot-starter-oauth2-client` for sign-in, and `spring-boot-starter-oauth2-resource-server` for access tokens. The matching auto-configuration then turns on. If you define your own bean of a provided type, the starter does not create one.
 
 ## Properties
 

@@ -15,19 +15,24 @@ import java.util.Map;
 /**
  * Verifies a DPoP proof (RFC 9449) the way LumoAuth does: header ({@code typ: dpop+jwt}, an asymmetric
  * {@code alg}, a public {@code jwk} that fits it), signature, {@code htm}, {@code htu} (scheme, host,
- * port and path; query and fragment ignored), {@code iat} (60 s ahead, 300 s behind), {@code jti}
- * (at least 16 characters, single use), {@code ath} when a token goes with the request, and
- * {@code nonce} when one is expected.
+ * port and path; query and fragment ignored), {@code iat} (60 s ahead and 60 s behind; an option
+ * allows up to 300 s behind), {@code jti} (16 to 512 characters, single use), {@code ath} when a token
+ * goes with the request, and {@code nonce} when one is expected. A refusal says which rule failed and
+ * never repeats a value of the proof or the token.
  */
 public final class DpopProofVerifier {
 
     /** A proof's {@code iat} may be this far in the future. */
     public static final long IAT_FUTURE_SECONDS = 60;
-    /** A proof's {@code iat} may be this far in the past. */
-    public static final long IAT_PAST_SECONDS = 300;
-    /** How long a {@code jti} is remembered. */
-    public static final long JTI_TTL_SECONDS = 300;
+    /** A proof's {@code iat} may be this far in the past, unless the caller allows more. */
+    public static final long IAT_PAST_SECONDS = 60;
+    /** The most that a caller may allow for the age of a proof: LumoAuth's own value. */
+    public static final long IAT_PAST_SECONDS_LIMIT = 300;
+    /** How long a {@code jti} is remembered with the default age: the age plus the time ahead. */
+    public static final long JTI_TTL_SECONDS = IAT_PAST_SECONDS + IAT_FUTURE_SECONDS;
     private static final int JTI_MIN_LENGTH = 16;
+    private static final int JTI_MAX_LENGTH = 512;
+    private static final java.util.List<String> PRIVATE_JWK_MEMBERS = java.util.List.of("d", "p", "q", "dp", "dq", "qi", "oth", "k");
 
     /** A verified proof: its key, the key's thumbprint (compare with {@code cnf.jkt}) and its claims. */
     public record VerifiedProof(Jwk jwk, String thumbprint, Map<String, Object> claims) {
@@ -46,6 +51,24 @@ public final class DpopProofVerifier {
      */
     public static VerifiedProof verify(String proof, String method, String url, String accessToken, String nonce,
                                        DpopReplayCache replay, Clock clock) {
+        return verify(proof, method, url, accessToken, nonce, replay, clock, IAT_PAST_SECONDS);
+    }
+
+    /**
+     * {@link #verify(String, String, String, String, String, DpopReplayCache, Clock)} with the age that a
+     * proof may have: its {@code iat} is at most {@code maxAgeSeconds} in the past and at most
+     * {@link #IAT_FUTURE_SECONDS} ahead. The {@code jti} is remembered for the whole time in which the
+     * proof would be accepted.
+     *
+     * @param maxAgeSeconds 1 to {@link #IAT_PAST_SECONDS_LIMIT}; another value is a
+     *                      {@link io.lumoauth.errors.LumoAuthConfigException}
+     */
+    public static VerifiedProof verify(String proof, String method, String url, String accessToken, String nonce,
+                                       DpopReplayCache replay, Clock clock, long maxAgeSeconds) {
+        if (maxAgeSeconds <= 0 || maxAgeSeconds > IAT_PAST_SECONDS_LIMIT) {
+            throw new io.lumoauth.errors.LumoAuthConfigException(
+                "the maximum age of a DPoP proof must be between 1 and " + IAT_PAST_SECONDS_LIMIT + " seconds");
+        }
         String code = TokenVerificationException.INVALID_DPOP_PROOF;
         Jws.Decoded jwt;
         try {
@@ -58,12 +81,12 @@ public final class DpopProofVerifier {
         }
         String alg = jwt.headerString("alg");
         if (alg == null || !Jws.ALGORITHMS.contains(alg)) {
-            throw new TokenVerificationException(code, "the DPoP proof algorithm " + alg + " is not allowed");
+            throw new TokenVerificationException(code, "the DPoP proof algorithm is not allowed");
         }
         if (!(jwt.header().get("jwk") instanceof Map<?, ?> jwkMap) || !(jwkMap.get("kty") instanceof String)) {
             throw new TokenVerificationException(code, "the DPoP proof has no jwk");
         }
-        if (jwkMap.containsKey("d")) {
+        if (PRIVATE_JWK_MEMBERS.stream().anyMatch(jwkMap::containsKey)) {
             throw new TokenVerificationException(code, "the DPoP proof jwk must not carry private members");
         }
         Jwk jwk = Json.convert(Json.mapper().valueToTree(jwkMap), Jwk.class, "DPoP jwk");
@@ -88,11 +111,12 @@ public final class DpopProofVerifier {
         }
         long now = clock.instant().getEpochSecond();
         if (!(claims.get("iat") instanceof Number iat) || iat.longValue() > now + IAT_FUTURE_SECONDS
-            || iat.longValue() < now - IAT_PAST_SECONDS) {
+            || iat.longValue() < now - maxAgeSeconds) {
             throw new TokenVerificationException(code, "the DPoP proof iat is outside the accepted window");
         }
-        if (!(claims.get("jti") instanceof String jti) || jti.length() < JTI_MIN_LENGTH) {
-            throw new TokenVerificationException(code, "the DPoP proof jti is missing or too short");
+        if (!(claims.get("jti") instanceof String jti) || jti.codePointCount(0, jti.length()) < JTI_MIN_LENGTH
+            || jti.codePointCount(0, jti.length()) > JTI_MAX_LENGTH) {
+            throw new TokenVerificationException(code, "the DPoP proof jti is missing, or not 16 to 512 characters long");
         }
         if (nonce != null && !nonce.equals(claims.get("nonce"))) {
             throw new TokenVerificationException(code, "the DPoP proof nonce does not match");
@@ -105,7 +129,7 @@ public final class DpopProofVerifier {
             }
         }
         String thumbprint = jwk.thumbprint();
-        if (!replay.add(thumbprint + ":" + jti, JTI_TTL_SECONDS)) {
+        if (!replay.add(thumbprint + ":" + jti, maxAgeSeconds + IAT_FUTURE_SECONDS)) {
             throw new TokenVerificationException(code, "the DPoP proof jti was used before");
         }
         return new VerifiedProof(jwk, thumbprint, claims);

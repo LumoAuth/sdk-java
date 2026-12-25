@@ -3,6 +3,7 @@ package io.lumoauth;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.internal.ApiRequest;
+import io.lumoauth.internal.Env;
 import io.lumoauth.internal.HttpTransport;
 import io.lumoauth.internal.Json;
 import io.lumoauth.resources.AbacResource;
@@ -73,7 +74,8 @@ public final class LumoAuth {
 
     private LumoAuth(HttpTransport http, String clientId, String clientSecret) {
         this.http = http;
-        this.auth = new AuthResource(http);
+        boolean ownClient = clientId != null && !clientId.isBlank() && clientSecret != null && !clientSecret.isEmpty();
+        this.auth = new AuthResource(http, ownClient ? io.lumoauth.model.ClientAuthentication.secretPost(clientId, clientSecret) : null);
         this.permissions = new PermissionsResource(http);
         this.zanzibar = new ZanzibarResource(http);
         this.abac = new AbacResource(http);
@@ -282,12 +284,12 @@ public final class LumoAuth {
 
     /** Builds a {@link LumoAuth}. Options are read in order; unset ones fall back to the environment. */
     public static final class Builder {
-        private String baseUrl = System.getenv(ENV_BASE_URL);
-        private String orgId = System.getenv(ENV_ORG_ID);
-        private String apiKey = System.getenv(ENV_API_KEY);
-        private String customDomain = System.getenv(ENV_CUSTOM_DOMAIN);
-        private String clientId = System.getenv(ENV_CLIENT_ID);
-        private String clientSecret = System.getenv(ENV_CLIENT_SECRET);
+        private String baseUrl = Env.get(Env.URL);
+        private String orgId = Env.get(Env.ORG_ID);
+        private String apiKey = Env.get(Env.API_KEY);
+        private String customDomain = Env.get(Env.CUSTOM_DOMAIN);
+        private String clientId = Env.get(Env.CLIENT_ID);
+        private String clientSecret = Env.get(Env.CLIENT_SECRET);
         private TokenProvider tokenProvider;
         private Duration timeout;
         private HttpClient httpClient;
@@ -296,6 +298,7 @@ public final class LumoAuth {
         private String userAgent;
         private boolean credentialOptional;
         private io.lumoauth.jose.DpopProofSigner dpop;
+        private java.util.function.Supplier<String> traceparentProvider;
 
         private Builder() {
         }
@@ -403,6 +406,17 @@ public final class LumoAuth {
         }
 
         /**
+         * A function that gives the W3C {@code traceparent} header for each request, for an
+         * application whose tracing is not OpenTelemetry. The SDK calls it once per request and sends
+         * the value when it is valid. For a null or invalid value it uses the current OpenTelemetry
+         * span when there is one, else a new trace. See {@link TraceContext}.
+         */
+        public Builder traceparentProvider(java.util.function.Supplier<String> provider) {
+            this.traceparentProvider = provider;
+            return this;
+        }
+
+        /**
          * Allows building without a credential, for callers that only use
          * unauthenticated endpoints (discovery, token grants, {@code userinfo(token)}).
          * Calls that need a credential then fail at the server, not at build time.
@@ -416,7 +430,7 @@ public final class LumoAuth {
         HttpTransport.Config toConfig() {
             String url = baseUrl == null || baseUrl.isBlank() ? DEFAULT_BASE_URL : baseUrl;
             return new HttpTransport.Config(url, orgId, apiKey, tokenProvider, timeout, httpClient,
-                skipCertValidation, headers, userAgent, customDomain, dpop);
+                skipCertValidation, headers, userAgent, customDomain, dpop, traceparentProvider);
         }
 
         /**

@@ -7,12 +7,16 @@ import io.lumoauth.internal.ApiRequest;
 import io.lumoauth.internal.HttpTransport;
 import io.lumoauth.internal.Json;
 import io.lumoauth.model.CreateTaskRequest;
+import io.lumoauth.errors.LumoAuthApprovalDeniedException;
 import io.lumoauth.model.EvaluateTaskRequest;
+import io.lumoauth.model.JitRedemption;
+import io.lumoauth.model.JitRedemptionRequest;
 import io.lumoauth.model.JitRequest;
 import io.lumoauth.model.JitTask;
 import io.lumoauth.model.PermissionRequest;
 import io.lumoauth.model.TokenResponse;
 
+import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +80,55 @@ public final class JitResource {
             throw new LumoAuthValidationException("the JIT token endpoint returned no access_token");
         }
         return token;
+    }
+
+    /**
+     * Redeems one use of a just-in-time grant. Call it right before the action, and run the action only
+     * when it returns. The SDK sends the request once and never repeats it, because a second request
+     * could spend a second use.
+     *
+     * <p>{@link JitRedemptionRequest#withToken} presents the JIT token as the credential: the request
+     * then carries no credential of this client and no DPoP proof. {@link JitRedemptionRequest#forGrant}
+     * names the grant, and the agent client's own credential authenticates the request.
+     *
+     * @throws LumoAuthValidationException before any request: no token and no grant ID, a digest that is
+     *                                     not 64 lower-case hexadecimal characters, or an amount without
+     *                                     a currency
+     * @throws io.lumoauth.errors.LumoAuthApiException LumoAuth refused: {@code code()} is for example
+     *                                     {@code grant_used}, {@code call_mismatch}, {@code amount_mismatch},
+     *                                     {@code grant_not_active}, {@code call_required} or
+     *                                     {@code amount_required}. A limit rule gives a
+     *                                     {@link io.lumoauth.errors.LumoAuthLimitExceededException}.
+     * @throws LumoAuthApprovalDeniedException the answer does not say that the use was counted
+     */
+    public JitRedemption redeem(JitRedemptionRequest params) {
+        if (params == null) {
+            throw new LumoAuthValidationException("a redemption request is required");
+        }
+        // toBody validates, so a request with a wrong value never leaves the process.
+        ApiRequest request = ApiRequest.json(params.toBody());
+        if (params.usesToken()) {
+            // The JIT token is the credential: nothing of this client goes with it.
+            request = request.noCredentials().header("Authorization", "Bearer " + params.token());
+        }
+        Routes.Route route = http.resolve(Routes.JIT_REDEEM, null);
+        HttpResponse<byte[]> response = http.sendRaw(route.method(), route.path(), request);
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw HttpTransport.errorFromResponse(response);
+        }
+        JsonNode node;
+        try {
+            node = response.body() == null || response.body().length == 0 ? null : Json.parse(response.body(), "jit.redeem");
+        } catch (RuntimeException e) {
+            node = null;
+        }
+        JsonNode redeemed = node == null || !node.isObject() ? null : node.get("redeemed");
+        // Only HTTP 200 with the JSON boolean true is a counted use.
+        if (response.statusCode() != 200 || redeemed == null || !redeemed.isBoolean() || !redeemed.booleanValue()) {
+            throw new LumoAuthApprovalDeniedException(
+                "LumoAuth did not confirm the redemption of the grant: do not run the action", null);
+        }
+        return Json.convert(node, JitRedemption.class, "jit.redeem");
     }
 
     /**

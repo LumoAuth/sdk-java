@@ -40,7 +40,7 @@ import java.util.Map;
  *
  * <pre>{@code
  * SigningKey key = SigningKey.generate("ES256", "app-2026-11");    // a new P-256 key
- * SigningKey key = SigningKey.fromPem(System.getenv("APP_PRIVATE_KEY"), "PS256", "app-2026-11");
+ * SigningKey key = SigningKey.fromPem(System.getenv("LUMOAUTH_CLIENT_PRIVATE_KEY"), "PS256", "app-2026-11");
  * Map<String, Object> jwks = key.jwks().toMap();                    // register the public key
  * }</pre>
  *

@@ -49,10 +49,14 @@ public final class Routes {
     public static final String AGENTS_GET_CONNECTION_TOKEN = "agents.getConnectionToken";
     public static final String AGENTS_LIST_CONNECTIONS = "agents.listConnections";
     public static final String AGENTS_ME = "agents.me";
+    public static final String AGENTS_POLL_ENROLLMENT = "agents.pollEnrollment";
     public static final String AGENTS_REGISTER = "agents.register";
+    public static final String AGENTS_REPORT_TOOL_CALLS = "agents.reportToolCalls";
     public static final String AGENTS_REPORT_USAGE = "agents.reportUsage";
+    public static final String AGENTS_START_ENROLLMENT = "agents.startEnrollment";
     // ── approvals: Push approval for actions
     public static final String APPROVALS_CREATE = "approvals.create";
+    public static final String APPROVALS_REDEEM = "approvals.redeem";
     public static final String APPROVALS_STATUS = "approvals.status";
     // ── auth: OAuth 2.1 / OIDC token-endpoint flows and userinfo
     public static final String OAUTH_AUTHORIZE = "oauth.authorize";
@@ -72,6 +76,7 @@ public final class Routes {
     public static final String JIT_CREATE_TASK = "jit.createTask";
     public static final String JIT_EVALUATE_TASK = "jit.evaluateTask";
     public static final String JIT_PENDING = "jit.pending";
+    public static final String JIT_REDEEM = "jit.redeem";
     public static final String JIT_REQUEST = "jit.request";
     public static final String JIT_REQUEST_STATUS = "jit.requestStatus";
     public static final String JIT_TOKEN = "jit.token";
@@ -115,9 +120,13 @@ public final class Routes {
         Map.entry("agents.getConnectionToken", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/connections/{connectionId}/token")),
         Map.entry("agents.listConnections", new Route("GET", "/orgs/{orgId}/api/v1/agents/me/connections")),
         Map.entry("agents.me", new Route("GET", "/orgs/{orgId}/api/v1/agents/me")),
+        Map.entry("agents.pollEnrollment", new Route("POST", "/orgs/{orgId}/api/v1/agents/enrollments/token")),
         Map.entry("agents.register", new Route("POST", "/orgs/{orgId}/api/v1/agents/register")),
+        Map.entry("agents.reportToolCalls", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/tool-calls")),
         Map.entry("agents.reportUsage", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/usage")),
+        Map.entry("agents.startEnrollment", new Route("POST", "/orgs/{orgId}/api/v1/agents/enrollments")),
         Map.entry("approvals.create", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals")),
+        Map.entry("approvals.redeem", new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals/{token}/redeem")),
         Map.entry("approvals.status", new Route("GET", "/orgs/{orgId}/api/v1/agents/me/approvals/{token}/status")),
         Map.entry("oauth.authorize", new Route("GET", "/orgs/{orgId}/api/v1/oauth/authorize")),
         Map.entry("oauth.backchannelAuthorize", new Route("POST", "/orgs/{orgId}/api/v1/oauth/bc-authorize")),
@@ -135,6 +144,7 @@ public final class Routes {
         Map.entry("jit.createTask", new Route("POST", "/orgs/{orgId}/api/v1/jit/task")),
         Map.entry("jit.evaluateTask", new Route("POST", "/orgs/{orgId}/api/v1/jit/task/{taskId}/evaluate")),
         Map.entry("jit.pending", new Route("GET", "/orgs/{orgId}/api/v1/jit/pending")),
+        Map.entry("jit.redeem", new Route("POST", "/orgs/{orgId}/api/v1/jit/redeem")),
         Map.entry("jit.request", new Route("POST", "/orgs/{orgId}/api/v1/jit/request")),
         Map.entry("jit.requestStatus", new Route("GET", "/orgs/{orgId}/api/v1/jit/request/{requestId}/status")),
         Map.entry("jit.token", new Route("POST", "/orgs/{orgId}/api/v1/jit/request/{requestId}/token")),

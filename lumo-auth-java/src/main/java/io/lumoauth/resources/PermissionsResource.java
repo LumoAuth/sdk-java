@@ -1,9 +1,11 @@
 package io.lumoauth.resources;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.Routes;
 import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.internal.ApiRequest;
 import io.lumoauth.internal.HttpTransport;
+import io.lumoauth.internal.Json;
 import io.lumoauth.model.CheckOptions;
 import io.lumoauth.model.PermissionBulkCheck;
 import io.lumoauth.model.PermissionCheck;
@@ -27,8 +29,7 @@ import java.util.Map;
  * }</pre>
  *
  * <p>{@link CheckOptions#forUser} and {@link CheckOptions#forAgent} ask about another
- * subject. That needs the {@code authz:check} scope (an API key can hold it) or the
- * {@code authz.check} permission; the server answers 403 {@code INSUFFICIENT_PERMISSIONS}
+ * subject. That needs the {@code authz:check} scope (an API key can hold it); the server answers 403 {@code INSUFFICIENT_PERMISSIONS}
  * without it and 404 {@code SUBJECT_NOT_FOUND} for an id outside the organization.
  */
 public final class PermissionsResource {
@@ -44,18 +45,27 @@ public final class PermissionsResource {
         return check(permission, CheckOptions.NONE);
     }
 
+    /**
+     * {@link #check(String)} for another subject or with a context. True only when LumoAuth answers
+     * with the JSON boolean {@code "allowed": true}. An answer of another shape is false, and a failed
+     * call throws: neither is ever read as permission.
+     */
     public boolean check(String permission, CheckOptions options) {
-        return checkDetailed(permission, options).allowed();
+        return Json.isTrue(checkNode(permission, options), "allowed");
     }
 
     /** {@link #check} with the full response: the slug, the principal evaluated, the context echoed back. */
     public PermissionCheck checkDetailed(String permission, CheckOptions options) {
+        return Json.convert(checkNode(permission, options), PermissionCheck.class, "permissions.check");
+    }
+
+    private JsonNode checkNode(String permission, CheckOptions options) {
         if (permission == null || permission.isBlank()) {
             throw new LumoAuthValidationException("a permission slug is required");
         }
         Map<String, Object> body = checkBody(options);
         body.put("permission", permission);
-        return http.call(Routes.PERMISSIONS_CHECK, null, ApiRequest.json(body), PermissionCheck.class);
+        return http.callNode(Routes.PERMISSIONS_CHECK, null, ApiRequest.json(body));
     }
 
     /** Evaluates many permissions in one round trip; one decision per requested slug. */
@@ -76,7 +86,7 @@ public final class PermissionsResource {
     }
 
     public boolean checkAny(List<String> permissions, CheckOptions options) {
-        return checkAnyDetailed(permissions, options).allowed();
+        return Json.isTrue(multiCheckNode(Routes.PERMISSIONS_CHECK_ANY, permissions, options), "allowed");
     }
 
     public PermissionMultiCheck checkAnyDetailed(List<String> permissions, CheckOptions options) {
@@ -89,7 +99,7 @@ public final class PermissionsResource {
     }
 
     public boolean checkAll(List<String> permissions, CheckOptions options) {
-        return checkAllDetailed(permissions, options).allowed();
+        return Json.isTrue(multiCheckNode(Routes.PERMISSIONS_CHECK_ALL, permissions, options), "allowed");
     }
 
     public PermissionMultiCheck checkAllDetailed(List<String> permissions, CheckOptions options) {
@@ -112,10 +122,14 @@ public final class PermissionsResource {
     }
 
     private PermissionMultiCheck multiCheck(String route, List<String> permissions, CheckOptions options) {
+        return Json.convert(multiCheckNode(route, permissions, options), PermissionMultiCheck.class, route);
+    }
+
+    private JsonNode multiCheckNode(String route, List<String> permissions, CheckOptions options) {
         requirePermissions(permissions);
         Map<String, Object> body = checkBody(options);
         body.put("permissions", permissions);
-        return http.call(route, null, ApiRequest.json(body), PermissionMultiCheck.class);
+        return http.callNode(route, null, ApiRequest.json(body));
     }
 
     private static void requirePermissions(List<String> permissions) {

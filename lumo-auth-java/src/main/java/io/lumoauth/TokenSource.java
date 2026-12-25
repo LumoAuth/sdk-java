@@ -28,4 +28,12 @@ public interface TokenSource {
     default io.lumoauth.jose.DpopProofSigner dpop() {
         return null;
     }
+
+    /**
+     * The function that gives the W3C {@code traceparent} for each request, or null. The JIT and
+     * delegation helpers use it for their own requests, so that they continue the caller's trace.
+     */
+    default java.util.function.Supplier<String> traceparentProvider() {
+        return null;
+    }
 }

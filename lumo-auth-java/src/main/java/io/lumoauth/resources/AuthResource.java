@@ -16,6 +16,11 @@ import io.lumoauth.jose.SigningKey;
 import io.lumoauth.model.AuthorizationResponse;
 import io.lumoauth.model.AuthorizationUrlRequest;
 import io.lumoauth.model.BackchannelAuthorization;
+import io.lumoauth.model.IdentityAssertion;
+import io.lumoauth.model.IdentityAssertionRequest;
+import io.lumoauth.model.RedeemIdentityAssertionRequest;
+import io.lumoauth.model.TransactionToken;
+import io.lumoauth.model.TransactionTokenRequest;
 import io.lumoauth.model.BackchannelAuthorizationRequest;
 import io.lumoauth.model.ClientAuthentication;
 import io.lumoauth.model.ClientRegistration;
@@ -118,8 +123,20 @@ public final class AuthResource {
     private final HttpTransport http;
     private volatile IssuerKeys issuerKeys;
 
+    /** The client ID and secret of the {@code LumoAuth} client, or null: the default of the calls that need one. */
+    private final ClientAuthentication ownClient;
+
     public AuthResource(HttpTransport http) {
+        this(http, null);
+    }
+
+    /**
+     * @param ownClient how the application of this client authenticates, or null. The calls that
+     *                  always need a client credential use it when the request names none.
+     */
+    public AuthResource(HttpTransport http, ClientAuthentication ownClient) {
         this.http = http;
+        this.ownClient = ownClient;
     }
 
     /** The URL to redirect a user to in order to start the authorization-code flow. */
@@ -257,6 +274,171 @@ public final class AuthResource {
             form.put("scope", Models.joinScopes(params.scopes()));
         }
         return tokenRequest(form, params.client());
+    }
+
+    // ── Transaction tokens ────────────────────────────────────────────
+
+    /** The token type of a transaction token (draft-ietf-oauth-transaction-tokens). */
+    public static final String TRANSACTION_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:txn_token";
+    /** The {@code typ} header of a transaction token. */
+    public static final String TRANSACTION_TOKEN_TYP = "txn_token+jwt";
+    /** The audience of a transaction token is the organization's issuer followed by this suffix. */
+    public static final String TRANSACTION_TOKEN_AUDIENCE_SUFFIX = "/txn";
+
+    private static final java.util.regex.Pattern PURPOSE = java.util.regex.Pattern.compile("^[\\x21-\\x7e]{1,64}$");
+
+    /** {@link #requestTransactionToken(TransactionTokenRequest)} for the scope of the subject token and no purpose. */
+    public TransactionToken requestTransactionToken(String subjectToken) {
+        return requestTransactionToken(TransactionTokenRequest.of(subjectToken));
+    }
+
+    /**
+     * Exchanges the token of an incoming request for a transaction token: a signed token that lasts a
+     * few minutes and carries the user, the scope, the purpose and the requesting workload to the
+     * internal services behind the entry service. The organization turns the feature on. An internal
+     * service verifies the token with {@code TransactionTokenVerifier}.
+     *
+     * <p>The application authenticates with {@link TransactionTokenRequest#client}, else with the
+     * client ID and secret of the {@code LumoAuth} client.
+     *
+     * @throws LumoAuthValidationException an empty subject token, a refresh token as the subject, or a
+     *                                     purpose that is not 1 to 64 printable ASCII characters
+     *                                     without a space (before any request); or an answer that
+     *                                     is not a transaction token
+     * @throws io.lumoauth.errors.LumoAuthConfigException no client credential (before any request)
+     */
+    public TransactionToken requestTransactionToken(TransactionTokenRequest params) {
+        if (params == null || isBlank(params.subjectToken())) {
+            throw new LumoAuthValidationException("subjectToken is required: the token of the incoming request");
+        }
+        String subjectType = isBlank(params.subjectTokenType()) ? TOKEN_TYPE_ACCESS_TOKEN : params.subjectTokenType();
+        if (TOKEN_TYPE_REFRESH_TOKEN.equals(subjectType)) {
+            throw new LumoAuthValidationException("a refresh token cannot be exchanged for a transaction token");
+        }
+        if (params.purpose() != null && !PURPOSE.matcher(params.purpose()).matches()) {
+            throw new LumoAuthValidationException(
+                "purpose must be 1 to 64 printable ASCII characters without a space, such as \"schedule-meeting\"");
+        }
+        ClientAuthentication client = clientFor(params.client(), "a transaction token");
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("grant_type", GRANT_TYPE_TOKEN_EXCHANGE);
+        form.put("subject_token", params.subjectToken());
+        form.put("subject_token_type", subjectType);
+        form.put("requested_token_type", TRANSACTION_TOKEN_TYPE);
+        if (params.purpose() != null) {
+            form.put("purpose", params.purpose());
+        }
+        String scope = grantScope(params.scopes());
+        if (scope != null) {
+            form.put("azd", Json.encodeToString(Map.of("scope", scope)));
+        }
+        JsonNode answer = http.callNode(Routes.OAUTH_TOKEN, null,
+            authenticated(ApiRequest.empty().withForm(form), client).noAuth().dpopProof());
+        String token = text(answer, "access_token");
+        if (token == null || !TRANSACTION_TOKEN_TYPE.equals(text(answer, "issued_token_type"))) {
+            // A token of another type is never handed out as a transaction token.
+            throw new LumoAuthValidationException(
+                "unexpected answer to a transaction token request: no token of type " + TRANSACTION_TOKEN_TYPE);
+        }
+        JsonNode expiresIn = answer.get("expires_in");
+        return new TransactionToken(token, expiresIn != null && expiresIn.isNumber() ? expiresIn.intValue() : 0,
+            TRANSACTION_TOKEN_TYPE);
+    }
+
+    // ── Identity Assertion Authorization Grant (ID-JAG) ───────────────
+
+    /** The token type of an identity assertion (draft-ietf-oauth-identity-assertion-authz-grant). */
+    public static final String IDENTITY_ASSERTION_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id-jag";
+    /** The {@code typ} header of an identity assertion. */
+    public static final String IDENTITY_ASSERTION_TYP = "oauth-id-jag+jwt";
+    /** The value in {@code authorization_grant_profiles_supported} of a server that accepts identity assertions. */
+    public static final String IDENTITY_ASSERTION_GRANT_PROFILE = "urn:ietf:params:oauth:grant-profile:id-jag";
+
+    /** {@link #requestIdentityAssertion(IdentityAssertionRequest)} with no scope and no resource. */
+    public IdentityAssertion requestIdentityAssertion(String idToken, String audience) {
+        return requestIdentityAssertion(IdentityAssertionRequest.of(idToken, audience));
+    }
+
+    /**
+     * Exchanges the user's ID token for an identity assertion that names the authorization server of
+     * another application (Cross App Access). The application then presents the assertion there
+     * ({@link #redeemIdentityAssertion}) and gets an access token, with no second consent screen.
+     * An assertion works once and lasts a few minutes: request one each time a token is needed.
+     *
+     * @throws LumoAuthValidationException an empty ID token or audience (before any request), or an
+     *                                     answer that is not an identity assertion
+     * @throws io.lumoauth.errors.LumoAuthConfigException no client credential (before any request)
+     */
+    public IdentityAssertion requestIdentityAssertion(IdentityAssertionRequest params) {
+        if (params == null || isBlank(params.idToken())) {
+            throw new LumoAuthValidationException("idToken is required: the user's ID token");
+        }
+        if (isBlank(params.audience())) {
+            throw new LumoAuthValidationException("audience is required: the issuer of the other authorization server");
+        }
+        ClientAuthentication client = clientFor(params.client(), "an identity assertion");
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("grant_type", GRANT_TYPE_TOKEN_EXCHANGE);
+        form.put("requested_token_type", IDENTITY_ASSERTION_TOKEN_TYPE);
+        form.put("subject_token", params.idToken());
+        form.put("subject_token_type", TOKEN_TYPE_ID_TOKEN);
+        // The audience goes out as it was given: a trailing slash counts.
+        form.put("audience", params.audience());
+        putIfPresent(form, "scope", grantScope(params.scopes()));
+        putIfPresent(form, "resource", params.resource());
+        JsonNode answer = http.callNode(Routes.OAUTH_TOKEN, null,
+            authenticated(ApiRequest.empty().withForm(form), client).noAuth());
+        String assertion = text(answer, "access_token");
+        if (assertion == null || !IDENTITY_ASSERTION_TOKEN_TYPE.equals(text(answer, "issued_token_type"))) {
+            // A token of another type is never handed out as an assertion.
+            throw new LumoAuthValidationException(
+                "unexpected answer to an identity assertion request: no assertion of type " + IDENTITY_ASSERTION_TOKEN_TYPE);
+        }
+        JsonNode expiresIn = answer.get("expires_in");
+        return new IdentityAssertion(assertion,
+            expiresIn != null && expiresIn.isNumber() ? Integer.valueOf(expiresIn.intValue()) : null,
+            text(answer, "scope"), params.audience());
+    }
+
+    /** {@link #redeemIdentityAssertion(RedeemIdentityAssertionRequest)} for the scope of the assertion. */
+    public TokenResponse redeemIdentityAssertion(String assertion) {
+        return redeemIdentityAssertion(RedeemIdentityAssertionRequest.of(assertion));
+    }
+
+    /**
+     * Presents an identity assertion at the token endpoint of the organization that this client is
+     * configured for, and returns the access token. The application authenticates as a confidential
+     * client of this organization. With a DPoP signer on the client, the token is bound to its key.
+     * The answer has no refresh token: when the access token expires, request a new assertion.
+     *
+     * @throws LumoAuthValidationException an empty assertion (before any request)
+     * @throws io.lumoauth.errors.LumoAuthConfigException no client credential (before any request)
+     */
+    public TokenResponse redeemIdentityAssertion(RedeemIdentityAssertionRequest params) {
+        if (params == null || isBlank(params.assertion())) {
+            throw new LumoAuthValidationException("assertion is required: the identity assertion");
+        }
+        ClientAuthentication client = clientFor(params.client(), "the redemption of an identity assertion");
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("grant_type", JWT_BEARER_GRANT);
+        form.put("assertion", params.assertion());
+        putIfPresent(form, "scope", grantScope(params.scopes()));
+        return tokenRequest(form, client);
+    }
+
+    /** The client authentication of a call that always needs one: the request's, else the client's own. */
+    private ClientAuthentication clientFor(ClientAuthentication given, String what) {
+        ClientAuthentication client = given != null ? given : ownClient;
+        if (client == null) {
+            throw new io.lumoauth.errors.LumoAuthConfigException("a client credential is required for " + what
+                + ": set LUMOAUTH_CLIENT_ID and LUMOAUTH_CLIENT_SECRET, or pass client(ClientAuthentication) on the request");
+        }
+        return client;
+    }
+
+    private static String text(JsonNode node, String member) {
+        JsonNode value = node == null ? null : node.get(member);
+        return value != null && value.isTextual() && !value.textValue().isBlank() ? value.textValue() : null;
     }
 
     // ── Workload Authorization Grant ──────────────────────────────────

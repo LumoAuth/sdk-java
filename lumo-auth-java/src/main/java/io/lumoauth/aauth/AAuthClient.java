@@ -2,6 +2,7 @@ package io.lumoauth.aauth;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.LumoAuth;
+import io.lumoauth.internal.Env;
 import io.lumoauth.Routes;
 import io.lumoauth.errors.LumoAuthApiException;
 import io.lumoauth.errors.LumoAuthConfigException;
@@ -28,7 +29,7 @@ import java.util.Optional;
  * <pre>{@code
  * AAuthClient client = AAuthClient.builder()
  *     .agentIdentifier("https://my-agent.example.com")
- *     .privateKeyPem(System.getenv("AGENT_PRIVATE_KEY"))
+ *     .privateKeyPem(System.getenv("LUMOAUTH_AGENT_PRIVATE_KEY"))
  *     .orgId("acme-corp")
  *     .build();
  *
@@ -63,10 +64,10 @@ public final class AAuthClient {
         this.agentIdentifier = b.agentIdentifier;
         this.privateKey = b.privateKey != null ? b.privateKey : AAuthKeys.loadPrivateKey(b.privateKeyPem);
         this.kid = b.kid == null || b.kid.isBlank() ? AAuthKeys.DEFAULT_KID : b.kid;
-        String baseUrl = firstNonBlank(b.baseUrl, System.getenv(LumoAuth.ENV_BASE_URL), LumoAuth.DEFAULT_BASE_URL);
-        this.orgId = firstNonBlank(b.orgId, System.getenv(LumoAuth.ENV_ORG_ID), null);
+        String baseUrl = firstNonBlank(b.baseUrl, Env.get(Env.URL), LumoAuth.DEFAULT_BASE_URL);
+        this.orgId = firstNonBlank(b.orgId, Env.get(Env.ORG_ID), null);
         this.configuredIssuer = b.issuer == null || b.issuer.isBlank() ? null : b.issuer.strip();
-        String customDomain = firstNonBlank(b.customDomain, System.getenv(LumoAuth.ENV_CUSTOM_DOMAIN), null);
+        String customDomain = firstNonBlank(b.customDomain, Env.get(Env.CUSTOM_DOMAIN), null);
         this.http = new HttpTransport(new HttpTransport.Config(baseUrl, orgId, null, null, b.timeout, b.httpClient,
             b.skipCertValidation, null, null, customDomain));
     }

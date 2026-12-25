@@ -29,6 +29,8 @@ LumoAuth lumo = LumoAuth.builder()
 boolean ok = lumo.permissions().check("document.edit");
 ```
 
+With an API key, `check` answers for the owner of the key. To ask about a user, pass `CheckOptions.forUser(userId)`; the key then needs the `authz:check` scope.
+
 `LumoAuth.fromEnvironment()` reads `LUMOAUTH_URL`, `LUMOAUTH_ORG_ID` and `LUMOAUTH_API_KEY` instead. See [Configuration](../README.md#configuration) for every option.
 
 An organization with its own domain sets `.customDomain("auth.acme.com")`, or `LUMOAUTH_CUSTOM_DOMAIN`, in place of the URL and the organization ID. No path then has an `/orgs/...` segment, and the OAuth and OpenID Connect issuer is the bare domain. The AAuth issuer keeps the platform form: `AAuthClient.issuer()` and `JwksCache.forCustomDomain(...)` read it from the AAuth issuer metadata document. See [Use a custom domain](../README.md#use-a-custom-domain).

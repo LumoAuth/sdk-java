@@ -51,7 +51,7 @@ class CustomDomainStarterTest {
     /** Only the custom domain is configured: no org ID, and a URL that answers nothing. */
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(LumoAuthAutoConfiguration.class, LumoAuthSecurityAutoConfiguration.class,
-            LumoAuthHealthAutoConfiguration.class))
+            LumoAuthResourceServerAutoConfiguration.class, LumoAuthHealthAutoConfiguration.class))
         .withPropertyValues("lumoauth.url=http://127.0.0.1:1", "lumoauth.custom-domain=" + domain, "lumoauth.api-key=k");
 
     @AfterEach
@@ -169,16 +169,21 @@ class CustomDomainStarterTest {
     }
 
     @Test
-    void bearerTokensAreResolvedOnTheCustomDomain() {
-        server.on("/api/v1/oauth/userinfo", Reply.json(Map.of("sub", "u1", "roles", List.of("admin"))));
+    void accessTokensAreVerifiedWithTheKeysOfTheCustomDomain() {
+        io.lumoauth.spring.support.TestIssuer issuer = io.lumoauth.spring.support.TestIssuer.customDomain(server);
         server.on("/api/v1/authz/permissions", Reply.json(Map.of("permissions", List.of(Map.of("slug", "doc.edit")))));
-        runner.withPropertyValues("lumoauth.security.permissions-as-authorities=true").run(context -> {
-            OAuth2AuthenticatedPrincipal principal = context.getBean(OpaqueTokenIntrospector.class).introspect("TOKEN");
+        runner.withPropertyValues("lumoauth.audience=https://api.acme.test", "lumoauth.security.permissions-as-authorities=true").run(context -> {
+            // The issuer of a custom domain is the bare domain. The token also names it, so LumoAuth lists the permissions.
+            Map<String, Object> claims = issuer.claims(List.of("https://api.acme.test", domain), "u1", "orders:read");
+            claims.put("roles", List.of("admin"));
+            String token = issuer.token(claims);
+            OAuth2AuthenticatedPrincipal principal = context.getBean(OpaqueTokenIntrospector.class).introspect(token);
             assertThat(principal.getName()).isEqualTo("u1");
-            assertThat(principal.getAuthorities()).extracting(Object::toString).containsExactly("ROLE_admin", "PERMISSION_doc.edit");
+            assertThat(principal.getAuthorities()).extracting(Object::toString)
+                .containsExactly("SCOPE_orders:read", "ROLE_admin", "PERMISSION_doc.edit");
             assertThat(server.requests()).extracting(FakeServer.Recorded::path)
-                .containsExactly("/api/v1/oauth/userinfo", "/api/v1/authz/permissions");
-            assertThat(server.last().header("Authorization")).isEqualTo("Bearer TOKEN");
+                .containsExactly("/api/v1/.well-known/openid-configuration", "/api/v1/.well-known/jwks.json", "/api/v1/authz/permissions");
+            assertThat(server.last().header("Authorization")).isEqualTo("Bearer " + token);
         });
     }
 

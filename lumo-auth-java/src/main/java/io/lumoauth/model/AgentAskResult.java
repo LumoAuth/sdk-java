@@ -40,6 +40,14 @@ public record AgentAskResult(
         this(allowed, action, reason, auditId, context, null, raw);
     }
 
+    /**
+     * The {@code action_id} of this decision ({@code act_...}), or null when the answer has none. Pass it
+     * to {@link ToolCallReceipt#actionId} so that the receipt of the call names the decision it ran under.
+     */
+    public String actionId() {
+        return raw.get("action_id") instanceof String id && !id.isEmpty() ? id : null;
+    }
+
     @Override
     public AgentAskResult withRaw(Map<String, Object> newRaw) {
         return new AgentAskResult(allowed, action, reason, auditId, context, decidedBy, newRaw);

@@ -19,6 +19,8 @@ public final class ErrorCodes {
     public static final String APPROVAL_TIMEOUT = "APPROVAL_TIMEOUT";
     public static final String BUDGET_EXCEEDED = "BUDGET_EXCEEDED";
     public static final String APPROVAL_NOT_DELIVERED = "APPROVAL_NOT_DELIVERED";
+    public static final String LIMIT_EXCEEDED = "LIMIT_EXCEEDED";
+    public static final String TOO_MANY_PENDING_APPROVALS = "TOO_MANY_PENDING_APPROVALS";
 
     private ErrorCodes() {
     }

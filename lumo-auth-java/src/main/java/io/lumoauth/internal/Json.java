@@ -7,7 +7,10 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.type.LogicalType;
 import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.model.RawPayload;
 
@@ -27,6 +30,13 @@ public final class Json {
         .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
         .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
         .serializationInclusion(JsonInclude.Include.NON_NULL)
+        // A boolean member is true only for the JSON boolean true. Jackson would otherwise read the
+        // string "true" and the number 1 as true, and an answer such as {"allowed": "true"} would
+        // pass as permission. Such a value reads as false (or as null for a Boolean).
+        .withCoercionConfig(LogicalType.Boolean, config -> config
+            .setCoercion(CoercionInputShape.String, CoercionAction.AsNull)
+            .setCoercion(CoercionInputShape.Integer, CoercionAction.AsNull)
+            .setCoercion(CoercionInputShape.Float, CoercionAction.AsNull))
         .build();
 
     /** Writes every member, also one whose value is null: for JSON that must be passed on unchanged. */
@@ -133,6 +143,20 @@ public final class Json {
             return null;
         }
         return MAPPER.convertValue(node, Object.class);
+    }
+
+    /**
+     * Whether a decoded answer is a JSON object whose {@code member} is the JSON boolean {@code true}.
+     * Every other answer is false: an array, a missing member, the string {@code "true"}, the number 1.
+     * The yes/no helpers of the SDK read a decision through this method, so that an answer of an
+     * unexpected shape is never read as permission.
+     */
+    public static boolean isTrue(JsonNode node, String member) {
+        if (node == null || !node.isObject()) {
+            return false;
+        }
+        JsonNode value = node.get(member);
+        return value != null && value.isBoolean() && value.booleanValue();
     }
 
     /** The shared mapper, for the rare caller that needs Jackson directly. */

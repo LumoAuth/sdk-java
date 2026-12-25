@@ -13,7 +13,7 @@ import java.util.Map;
  *
  * <p>Without a user or an agent, the check is about the caller: the owner of the API key,
  * or the subject of the access token. To ask about someone else, the caller needs the
- * {@code authz:check} scope (an API key can hold it) or the {@code authz.check} permission.
+ * {@code authz:check} scope (an API key can hold it).
  * The SDK sends the subject as {@code "subject": {"type": "user"|"agent", "id": …}}.
  * Without that right the server answers 403 {@code INSUFFICIENT_PERMISSIONS}; an id that
  * is not in the organization gets 404 {@code SUBJECT_NOT_FOUND}.

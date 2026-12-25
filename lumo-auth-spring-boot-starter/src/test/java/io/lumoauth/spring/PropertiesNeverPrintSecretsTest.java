@@ -19,6 +19,8 @@ class PropertiesNeverPrintSecretsTest {
         props.setApiKey(S + "api-key");
         props.setClientSecret(S + "client");
         props.getAgent().setClientSecret(S + "agent");
+        props.getAgent().setApiKey(S + "agent-key");
+        props.getAgent().setPrivateKey(S + "agent-pem");
         props.getLogin().setClientSecret(S + "login");
         props.getLogin().setPrivateKey(S + "login-key");
         props.getLogin().setDpopPrivateKey(S + "dpop-key");

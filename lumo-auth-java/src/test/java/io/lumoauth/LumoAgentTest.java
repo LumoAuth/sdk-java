@@ -33,9 +33,18 @@ class LumoAgentTest {
 
     @Test
     void requiresCredentials() {
-        assertThatThrownBy(() -> LumoAgent.builder().baseUrl(server.url()).clientId("x").clientSecret(null).build())
+        // A secret without a client id cannot work: the builder says so at once.
+        assertThatThrownBy(() -> LumoAgent.builder().baseUrl(server.url()).orgId("acme").clientSecret("sec").build())
             .isInstanceOf(LumoAuthConfigException.class)
-            .hasMessageContaining("AGENT_CLIENT_ID");
+            .hasMessageContaining("LUMOAUTH_AGENT_CLIENT_ID");
+        // No credential and no stored enrollment: the first call that needs a token says what was looked for.
+        java.nio.file.Path home = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "lumoauth-none-" + System.nanoTime());
+        LumoAgent bare = LumoAgent.builder().baseUrl(server.url()).orgId("acme").clientId("x").home(home).build();
+        assertThatThrownBy(bare::accessToken)
+            .isInstanceOf(LumoAuthConfigException.class)
+            .hasMessageContaining("LUMOAUTH_AGENT_CLIENT_SECRET")
+            .hasMessageContaining("LumoAgent.enroll");
+        assertThat(server.requests()).isEmpty();
         assertThat(agent.baseUrl()).isEqualTo(server.url());
         assertThat(agent.clientId()).isEqualTo("cid");
         assertThat(agent.orgId()).isEqualTo("acme");

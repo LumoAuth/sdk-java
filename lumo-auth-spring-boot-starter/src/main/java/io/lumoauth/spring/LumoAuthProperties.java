@@ -54,6 +54,13 @@ public class LumoAuthProperties {
     /** Client secret that belongs to client-id. */
     private String clientSecret;
 
+    /**
+     * The Resource URI of this API: the value that a client sends as resource when it asks for a token,
+     * and that the token carries in aud, for example https://api.acme.com. Required when this application
+     * accepts LumoAuth access tokens. A token for another audience is refused. Binds from LUMOAUTH_AUDIENCE.
+     */
+    private String audience;
+
     /** Per-request timeout. */
     private Duration timeout = Duration.ofSeconds(30);
 
@@ -112,6 +119,14 @@ public class LumoAuthProperties {
 
     public void setClientSecret(String clientSecret) {
         this.clientSecret = clientSecret;
+    }
+
+    public String getAudience() {
+        return audience;
+    }
+
+    public void setAudience(String audience) {
+        this.audience = audience;
     }
 
     public Duration getTimeout() {
@@ -196,10 +211,26 @@ public class LumoAuthProperties {
 
     /** An AI agent acting under its own OAuth client-credentials identity (creates a {@code LumoAgent} bean). */
     public static class Agent {
-        /** The agent's OAuth client ID. Falls back to AGENT_CLIENT_ID. */
+        /** The client ID that the agent sends to the token endpoint (LUMOAUTH_AGENT_CLIENT_ID). An enrolled agent needs none. */
         private String clientId;
-        /** The agent's OAuth client secret. Falls back to AGENT_CLIENT_SECRET. */
+        /** The agent's client secret (LUMOAUTH_AGENT_CLIENT_SECRET). */
         private String clientSecret;
+        /** The key of an agent with the API key identity type (LUMOAUTH_AGENT_API_KEY). It replaces the client ID and the secret. */
+        private String apiKey;
+        /** PEM private key of an agent with the Private key JWT identity type (LUMOAUTH_AGENT_PRIVATE_KEY). */
+        private String privateKey;
+        /** The kid of the registered public key of that agent (LUMOAUTH_AGENT_KEY_ID). */
+        private String keyId;
+        /**
+         * Name of the stored enrollment that the agent loads when it has no secret and no key
+         * (LUMOAUTH_AGENT_PROFILE). Setting it creates the LumoAgent bean for an enrolled agent.
+         */
+        private String profile;
+        /**
+         * Whether the agent reports the model usage that the application hands to trackUsage. Unset:
+         * LUMOAUTH_REPORT_USAGE decides, and without it nothing is reported.
+         */
+        private Boolean reportUsage;
         /** Scopes requested at authentication; empty for the agent's registered defaults. */
         private List<String> scopes = new ArrayList<>();
         /** OAuth callback for the delegation consent flow. */
@@ -219,6 +250,46 @@ public class LumoAuthProperties {
 
         public void setClientSecret(String clientSecret) {
             this.clientSecret = clientSecret;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getPrivateKey() {
+            return privateKey;
+        }
+
+        public void setPrivateKey(String privateKey) {
+            this.privateKey = privateKey;
+        }
+
+        public String getKeyId() {
+            return keyId;
+        }
+
+        public void setKeyId(String keyId) {
+            this.keyId = keyId;
+        }
+
+        public String getProfile() {
+            return profile;
+        }
+
+        public void setProfile(String profile) {
+            this.profile = profile;
+        }
+
+        public Boolean getReportUsage() {
+            return reportUsage;
+        }
+
+        public void setReportUsage(Boolean reportUsage) {
+            this.reportUsage = reportUsage;
         }
 
         public List<String> getScopes() {
@@ -495,8 +566,29 @@ public class LumoAuthProperties {
 
     /** Spring Security integration for bearer tokens and method security. */
     public static class Security {
-        /** Resolve LumoAuth bearer tokens to principals through the userinfo endpoint (OpaqueTokenIntrospector). */
+        /**
+         * Accept LumoAuth access tokens on this application's routes. The starter verifies each token
+         * locally (signature, issuer, expiry and the audience lumoauth.audience). Set false for an
+         * application that accepts no LumoAuth access tokens; set true to require the audience also in
+         * an application that signs people in.
+         */
         private boolean bearerTokens = true;
+        /** Scopes that every access token must carry. A request without one of them gets 403 insufficient_scope. */
+        private List<String> requiredScopes = new ArrayList<>();
+        /** Refuse every access token that is not bound to a key with DPoP. */
+        private boolean requireDpop;
+        /**
+         * The address that clients call, for example https://api.acme.com. The starter builds the URL of a
+         * request from it when it checks a DPoP proof. Set it when the application runs behind a proxy.
+         * Without it the starter uses the URL of the request, and then lumoauth.poppy.public-origin when that is set.
+         */
+        private String publicOrigin;
+        /**
+         * The address of this API's protected resource metadata (RFC 9728), for example
+         * https://api.acme.com/.well-known/oauth-protected-resource. When it is set, every 401 names it in
+         * WWW-Authenticate as resource_metadata, and a client reads there which issuer protects this API.
+         */
+        private String resourceMetadataUrl;
         /**
          * Authority prefix for the roles claim. A role becomes the prefix followed by its slug in lower case
          * ({@code ROLE_account-manager}); see {@link LumoAuthRoles}.
@@ -504,13 +596,48 @@ public class LumoAuthProperties {
         private String roleAuthorityPrefix = "ROLE_";
         /** Authority prefix for agent capabilities. */
         private String capabilityAuthorityPrefix = "CAPABILITY_";
-        /** Also list the principal's permissions during introspection and grant each as PERMISSION_{slug} (one extra request per token). */
+        /**
+         * Also list the caller's permissions and grant each as PERMISSION_{slug} (one extra request for each
+         * request with a token). It works only for a token whose aud also names LumoAuth's own API.
+         */
         private boolean permissionsAsAuthorities;
         /** Authority prefix for permissions when permissions-as-authorities is on. */
         private String permissionAuthorityPrefix = "PERMISSION_";
 
         public boolean isBearerTokens() {
             return bearerTokens;
+        }
+
+        public List<String> getRequiredScopes() {
+            return requiredScopes;
+        }
+
+        public void setRequiredScopes(List<String> requiredScopes) {
+            this.requiredScopes = requiredScopes == null ? new ArrayList<>() : requiredScopes;
+        }
+
+        public boolean isRequireDpop() {
+            return requireDpop;
+        }
+
+        public void setRequireDpop(boolean requireDpop) {
+            this.requireDpop = requireDpop;
+        }
+
+        public String getResourceMetadataUrl() {
+            return resourceMetadataUrl;
+        }
+
+        public void setResourceMetadataUrl(String resourceMetadataUrl) {
+            this.resourceMetadataUrl = resourceMetadataUrl;
+        }
+
+        public String getPublicOrigin() {
+            return publicOrigin;
+        }
+
+        public void setPublicOrigin(String publicOrigin) {
+            this.publicOrigin = publicOrigin;
         }
 
         public void setBearerTokens(boolean bearerTokens) {

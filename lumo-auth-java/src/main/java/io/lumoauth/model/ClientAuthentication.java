@@ -246,7 +246,9 @@ public final class ClientAuthentication {
     /** Without the secret: it shows only as present or absent. */
     @Override
     public String toString() {
-        return "ClientAuthentication[method=" + method + ", clientId=" + clientId + ", clientSecret=" + Models.secret(clientSecret)
+        // The key of an API-key agent is sent as the client id: it is a credential and is not shown.
+        String shownId = clientId != null && clientId.startsWith("agk_") ? Models.secret(clientId) : clientId;
+        return "ClientAuthentication[method=" + method + ", clientId=" + shownId + ", clientSecret=" + Models.secret(clientSecret)
             + "]";
     }
 }

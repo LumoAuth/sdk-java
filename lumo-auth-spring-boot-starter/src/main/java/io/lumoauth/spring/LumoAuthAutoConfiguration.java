@@ -4,6 +4,9 @@ import io.lumoauth.LumoAgent;
 import io.lumoauth.LumoAuth;
 import io.lumoauth.TokenProvider;
 import io.lumoauth.aauth.AAuthClient;
+import io.lumoauth.internal.Env;
+import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -36,12 +39,12 @@ public class LumoAuthAutoConfiguration {
     public LumoAuth lumoAuth(LumoAuthProperties props, ObjectProvider<TokenProvider> tokenProvider,
                              ObjectProvider<HttpClient> httpClient) {
         LumoAuth.Builder builder = LumoAuth.builder()
-            .baseUrl(firstNonBlank(props.getUrl(), System.getenv(LumoAuth.ENV_BASE_URL)))
-            .customDomain(firstNonBlank(props.getCustomDomain(), System.getenv(LumoAuth.ENV_CUSTOM_DOMAIN)))
-            .orgId(firstNonBlank(props.getOrgId(), System.getenv(LumoAuth.ENV_ORG_ID)))
-            .apiKey(firstNonBlank(props.getApiKey(), System.getenv(LumoAuth.ENV_API_KEY)))
-            .clientId(firstNonBlank(props.getClientId(), System.getenv(LumoAuth.ENV_CLIENT_ID)))
-            .clientSecret(firstNonBlank(props.getClientSecret(), System.getenv(LumoAuth.ENV_CLIENT_SECRET)))
+            .baseUrl(firstNonBlank(props.getUrl(), Env.get(Env.URL)))
+            .customDomain(firstNonBlank(props.getCustomDomain(), Env.get(Env.CUSTOM_DOMAIN)))
+            .orgId(firstNonBlank(props.getOrgId(), Env.get(Env.ORG_ID)))
+            .apiKey(firstNonBlank(props.getApiKey(), Env.get(Env.API_KEY)))
+            .clientId(firstNonBlank(props.getClientId(), Env.get(Env.CLIENT_ID)))
+            .clientSecret(firstNonBlank(props.getClientSecret(), Env.get(Env.CLIENT_SECRET)))
             .timeout(props.getTimeout())
             .skipCertValidation(props.isSkipCertValidation())
             .userAgent(userAgent());
@@ -58,7 +61,7 @@ public class LumoAuthAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "lumoauth.agent", name = "client-id")
+    @Conditional(AgentConfigured.class)
     public LumoAgent lumoAgent(LumoAuthProperties props, ObjectProvider<HttpClient> httpClient) {
         LumoAgent.Builder builder = LumoAgent.builder()
             .baseUrl(props.getUrl())
@@ -66,16 +69,47 @@ public class LumoAuthAutoConfiguration {
             .orgId(props.getOrgId())
             .clientId(props.getAgent().getClientId())
             .clientSecret(props.getAgent().getClientSecret())
+            .apiKey(props.getAgent().getApiKey())
+            .privateKeyPem(props.getAgent().getPrivateKey())
+            .keyId(props.getAgent().getKeyId())
+            .profile(props.getAgent().getProfile())
             .scopes(props.getAgent().getScopes())
             .redirectUri(props.getAgent().getRedirectUri())
             .timeout(props.getTimeout())
             .skipCertValidation(props.isSkipCertValidation())
             .userAgent(userAgent());
+        if (props.getAgent().getReportUsage() != null) {
+            builder.reportUsage(props.getAgent().getReportUsage());
+        }
         HttpClient client = httpClient.getIfAvailable();
         if (client != null) {
             builder.httpClient(client);
         }
         return builder.build();
+    }
+
+    /**
+     * The application configured an agent: {@code lumoauth.agent.client-id} for an agent with a secret
+     * or a private key, {@code lumoauth.agent.api-key} for an agent with an API key, or
+     * {@code lumoauth.agent.profile} for an agent that loads its stored enrollment.
+     */
+    static final class AgentConfigured extends AnyNestedCondition {
+
+        AgentConfigured() {
+            super(ConfigurationPhase.REGISTER_BEAN);
+        }
+
+        @ConditionalOnProperty(prefix = "lumoauth.agent", name = "client-id")
+        static final class ClientId {
+        }
+
+        @ConditionalOnProperty(prefix = "lumoauth.agent", name = "profile")
+        static final class Profile {
+        }
+
+        @ConditionalOnProperty(prefix = "lumoauth.agent", name = "api-key")
+        static final class ApiKey {
+        }
     }
 
     @Bean

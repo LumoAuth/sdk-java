@@ -102,6 +102,12 @@ public final class JitContext implements AutoCloseable {
         }
         this.source = source;
         this.delegatedToken = delegatedToken;
+        if (source instanceof LumoAgent agent && agent.usesApiKey() && (delegatedToken == null || delegatedToken.isEmpty())) {
+            // An agent with an API key has no access token to hand over. Its own client sends the key to
+            // LumoAuth, and that is all the task and request routes need.
+            this.client = agent.client();
+            return;
+        }
         this.client = LumoAuth.builder()
             .baseUrl(source.baseUrl())
             .customDomain(source.customDomain())
@@ -109,6 +115,7 @@ public final class JitContext implements AutoCloseable {
             .apiKey(null)
             .tokenProvider(this::bearer)
             .dpop(source.dpop())
+            .traceparentProvider(source.traceparentProvider())
             .build();
     }
 
@@ -162,6 +169,14 @@ public final class JitContext implements AutoCloseable {
 
     public JitTask createTask() {
         return createTask(CreateTaskRequest.EMPTY);
+    }
+
+    /**
+     * Opens a sub-task of {@code parentTaskId} and makes it the context's current task. LumoAuth
+     * records the link between the two tasks.
+     */
+    public JitTask createSubTask(String parentTaskId, CreateTaskRequest params) {
+        return createTask((params == null ? CreateTaskRequest.EMPTY : params).parentTaskId(parentTaskId));
     }
 
     /**

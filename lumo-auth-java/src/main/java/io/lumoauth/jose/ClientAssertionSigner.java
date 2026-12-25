@@ -15,7 +15,7 @@ import java.util.Map;
  * PAR, introspection or device authorization endpoint it signs a short-lived JWT instead.
  *
  * <pre>{@code
- * ClientAssertionSigner signer = ClientAssertionSigner.fromPem(System.getenv("AGENT_PRIVATE_KEY"), "agent-2026-11");
+ * ClientAssertionSigner signer = ClientAssertionSigner.fromPem(System.getenv("LUMOAUTH_AGENT_PRIVATE_KEY"), "agent-2026-11");
  * LumoAgent agent = LumoAgent.builder().clientId("agt_0123456789abcdef").privateKey(signer).build();
  * Map<String, Object> jwks = signer.jwks().toMap();   // register this public key set on the agent
  * }</pre>

@@ -29,7 +29,6 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepo
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.oidc.IdTokenClaimNames;
-import org.springframework.security.oauth2.server.resource.introspection.OpaqueTokenIntrospector;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.AnyRequestMatcher;
@@ -46,8 +45,8 @@ import java.util.Map;
  *       {@code /login/oauth2/code/lumoauth}) built from the known LumoAuth
  *       endpoints, so no discovery request is made at startup;</li>
  *   <li>a default {@link SecurityFilterChain} that requires sign-in everywhere
- *       except {@code lumoauth.login.permit-all} and accepts LumoAuth bearer
- *       tokens when the introspector is present. Its sign-out ({@code POST /logout})
+ *       except {@code lumoauth.login.permit-all} and accepts LumoAuth access
+ *       tokens when {@code lumoauth.audience} is set ({@link LumoAuthAccessTokens}). Its sign-out ({@code POST /logout})
  *       revokes the tokens of the sign-in ({@link LumoAuthTokenRevocationLogoutHandler}) and also ends the
  *       LumoAuth session (OpenID Connect RP-initiated logout) unless
  *       {@code lumoauth.login.rp-initiated-logout=false}. It backs off when the app
@@ -267,7 +266,7 @@ public class LumoAuthLoginAutoConfiguration {
     @ConditionalOnMissingBean(SecurityFilterChain.class)
     @ConditionalOnProperty(prefix = "lumoauth.login", name = "default-filter-chain", havingValue = "true", matchIfMissing = true)
     public SecurityFilterChain lumoAuthSecurityFilterChain(HttpSecurity http, LumoAuthProperties props,
-                                                           ObjectProvider<OpaqueTokenIntrospector> introspector,
+                                                           ObjectProvider<LumoAuthAccessTokens> accessTokens,
                                                            ObjectProvider<ClientRegistrationRepository> registrations,
                                                            ObjectProvider<LumoAuthPushedAuthorizationRequestResolver> parResolver,
                                                            ObjectProvider<LumoAuthLoginKeys> loginKeys,
@@ -303,9 +302,10 @@ public class LumoAuthLoginAutoConfiguration {
             http.addFilterBefore(new LumoAuthJarmCallbackFilter(lumo.getObject(), callbackRegistrations, true),
                 OAuth2LoginAuthenticationFilter.class);
         }
-        OpaqueTokenIntrospector tokenIntrospector = introspector.getIfAvailable();
-        if (tokenIntrospector != null) {
-            http.oauth2ResourceServer(oauth2 -> oauth2.opaqueToken(opaque -> opaque.introspector(tokenIntrospector)));
+        // Present only when the application also accepts access tokens: lumoauth.audience is set.
+        LumoAuthAccessTokens tokens = accessTokens.getIfAvailable();
+        if (tokens != null) {
+            tokens.configure(http);
         }
         ClientRegistrationRepository repository = registrations.getIfAvailable();
         // A Customizer<HttpSecurity> bean of the app has already run here. It may have turned sign-out off:

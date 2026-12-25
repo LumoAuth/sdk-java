@@ -44,7 +44,10 @@ import java.util.Map;
  */
 public final class McpResource {
 
-    /** The longest tool name that LumoAuth accepts. */
+    /**
+     * The longest tool name and server ID that LumoAuth accepts in a tool authorization, in bytes of
+     * UTF-8. The name of an approval's call may have 128 characters, and the tool of a receipt 200.
+     */
     public static final int MAX_TOOL_LENGTH = 80;
 
     private final HttpTransport http;
@@ -109,7 +112,8 @@ public final class McpResource {
      * @param subjectType {@code user} or {@code agent}
      * @param subjectId   the {@code sub} of the verified MCP token: a user ID, or an agent ID
      *                    ({@code agt_...} or {@code agent_agt_...})
-     * @param tool        the tool name, at most 80 characters, without {@code / : # *}
+     * @param tool        the tool name, at most 80 bytes of UTF-8, without {@code / : # *} and without a
+     *                    control character
      */
     public McpToolDecision authorizeTool(String serverId, String subjectType, String subjectId, String tool) {
         requireToolPart("server ID", serverId);
@@ -153,18 +157,27 @@ public final class McpResource {
         return result;
     }
 
-    /** Checks a tool name: required, at most 80 characters, without {@code / : # *}. */
+    /** Checks a tool name: required, at most 80 bytes of UTF-8, without {@code / : # *} and without a control character. */
     static void requireToolName(String tool) {
         requireToolPart("tool name", tool);
-        if (tool.length() > MAX_TOOL_LENGTH) {
-            throw new LumoAuthValidationException("the tool name must be at most " + MAX_TOOL_LENGTH + " characters");
-        }
     }
 
-    /** Checks a server ID or tool name: required, and without {@code / : # *}. */
+    /**
+     * Checks a server ID or tool name of a tool authorization: required, without a control character
+     * (U+0000 to U+001F and U+007F to U+009F), at most 80 bytes of UTF-8 (the unit in which LumoAuth
+     * counts here), and without {@code / : # *}. A space is allowed. The value is never shortened.
+     */
     static void requireToolPart(String what, String value) {
         if (value == null || value.isBlank()) {
             throw new LumoAuthValidationException("a " + what + " is required");
+        }
+        if (value.chars().anyMatch(Character::isISOControl)) {
+            // The value is not repeated: it holds a character that could break a log line.
+            throw new LumoAuthValidationException("the " + what + " must not contain a control character, such as a line feed or a tab");
+        }
+        if (value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_TOOL_LENGTH) {
+            throw new LumoAuthValidationException("the " + what + " must be at most " + MAX_TOOL_LENGTH
+                + " bytes of UTF-8 for a tool authorization");
         }
         for (char c : new char[] {'/', ':', '#', '*'}) {
             if (value.indexOf(c) >= 0) {
