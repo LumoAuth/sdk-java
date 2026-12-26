@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.LumoAgent;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthNetworkException;
+import io.lumoauth.internal.BoundedBody;
 import io.lumoauth.internal.Json;
 import io.lumoauth.jose.DpopProofSigner;
 import io.lumoauth.model.McpToken;
@@ -202,9 +203,13 @@ public final class McpAuthorization {
         }
         HttpResponse<byte[]> response;
         try {
-            response = httpClient.send(HttpRequest.newBuilder(address).timeout(Duration.ofSeconds(10))
-                .header("Accept", "application/json").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            Duration limit = Duration.ofSeconds(10);
+            response = httpClient.send(HttpRequest.newBuilder(address).timeout(limit)
+                .header("Accept", "application/json").GET().build(), BoundedBody.handler(BoundedBody.METADATA_LIMIT, limit));
         } catch (IOException e) {
+            if (BoundedBody.tooLarge(e)) {
+                return;
+            }
             throw new LumoAuthNetworkException("could not read the protected resource metadata at " + address + ": "
                 + e.getMessage(), e);
         } catch (InterruptedException e) {

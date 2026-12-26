@@ -201,8 +201,7 @@ public final class DelegationChain {
         pendingConsents.remove(sessionId);
         TokenResponse token = resource.exchangeCode(CodeExchangeRequest.of(authorizationCode, app.redirectUri(), app.clientId())
             .clientSecret(app.clientSecret()).codeVerifier(pending.verifier()));
-        userTokens.put(sessionId, UserTokens.of(token));
-        delegatedTokens.remove(sessionId);
+        store(sessionId, UserTokens.of(token));
     }
 
     /**
@@ -215,8 +214,7 @@ public final class DelegationChain {
         if (accessToken == null || accessToken.isBlank()) {
             throw new LumoAuthValidationException("an access token is required");
         }
-        userTokens.put(sessionId, new UserTokens(accessToken, null, null, List.of()));
-        delegatedTokens.remove(sessionId);
+        store(sessionId, new UserTokens(accessToken, null, null, List.of()));
     }
 
     // ── Step 2: token exchange ────────────────────────────────────────
@@ -229,14 +227,24 @@ public final class DelegationChain {
     public String exchange(String sessionId, String... scopes) {
         UserTokens user = ensureUserToken(sessionId);
         String agentToken = agent.accessToken();
-        TokenResponse response;
+        TokenResponse response = exchangeTokens(user.accessToken(), agentToken, scopes);
+        // Another person may have taken over the session, or it may have ended, while the exchange ran.
+        // The token is kept only for the person it was made for.
+        userTokens.computeIfPresent(sessionId, (id, current) -> {
+            if (current == user) {
+                delegatedTokens.put(id, response.accessToken());
+            }
+            return current;
+        });
+        return response.accessToken();
+    }
+
+    private TokenResponse exchangeTokens(String userToken, String agentToken, String... scopes) {
         try {
-            response = resource.exchange(user.accessToken(), agentToken, scopes);
+            return resource.exchange(userToken, agentToken, scopes);
         } catch (LumoAuthApiException e) {
             throw annotate(e, "token exchange failed");
         }
-        delegatedTokens.put(sessionId, response.accessToken());
-        return response.accessToken();
     }
 
     /**
@@ -264,13 +272,22 @@ public final class DelegationChain {
 
     // ── Step 3: delegated requests ────────────────────────────────────
 
-    /** Makes a request with a session's delegated token and decodes the JSON response (null type to discard). */
+    /**
+     * Makes a request to LumoAuth with a session's delegated token and decodes the JSON response (null type to
+     * discard). {@code path} is a path, or a full URL on the configured LumoAuth address. The delegated token
+     * is never sent to another address: for another API, get a token with {@link #exchangeForResource} and send
+     * the request with your own HTTP client.
+     *
+     * @throws LumoAuthValidationException {@code path} is a URL of another address; nothing was sent
+     */
     public <T> T request(String sessionId, String method, String path, Object body, Class<T> type) {
+        client.transport().requireOwnAddress(path);
         return client.transport().send(method, path, requestWith(body, delegatedToken(sessionId)), type);
     }
 
     /** {@link #request} without response handling. */
     public HttpResponse<byte[]> requestRaw(String sessionId, String method, String path, Object body) {
+        client.transport().requireOwnAddress(path);
         return client.transport().sendRaw(method, path, requestWith(body, delegatedToken(sessionId)));
     }
 
@@ -404,9 +421,26 @@ public final class DelegationChain {
         if (refreshed.refreshToken() == null || refreshed.refreshToken().isEmpty()) {
             refreshed = new UserTokens(refreshed.accessToken(), user.refreshToken(), refreshed.expiresAt(), refreshed.scopes());
         }
-        userTokens.put(sessionId, refreshed);
-        delegatedTokens.remove(sessionId); // the derived token is stale now
-        return refreshed;
+        UserTokens renewed = refreshed;
+        UserTokens now = userTokens.computeIfPresent(sessionId, (id, current) -> {
+            if (current != user) {
+                return current; // the session has other tokens since: they stand
+            }
+            delegatedTokens.remove(id); // the derived token is stale now
+            return renewed;
+        });
+        if (now == null) {
+            throw new LumoAuthConfigException("the delegation of session \"" + sessionId + "\" ended while its token was renewed");
+        }
+        return now;
+    }
+
+    /** Gives a session its person's tokens. A delegated token of the person before is dropped in the same step. */
+    private void store(String sessionId, UserTokens tokens) {
+        userTokens.compute(sessionId, (id, before) -> {
+            delegatedTokens.remove(id);
+            return tokens;
+        });
     }
 
     private static ApiRequest requestWith(Object body, String bearer) {

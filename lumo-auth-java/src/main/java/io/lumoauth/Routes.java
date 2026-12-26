@@ -1,6 +1,7 @@
 package io.lumoauth;
 
 import io.lumoauth.errors.LumoAuthConfigException;
+import io.lumoauth.errors.LumoAuthValidationException;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -209,6 +210,10 @@ public final class Routes {
             if (value == null || value.isEmpty()) {
                 throw new LumoAuthConfigException(
                     "Missing route parameter \"" + name + "\" for path " + template);
+            }
+            if (value.equals(".") || value.equals("..")) {
+                throw new LumoAuthValidationException(
+                    "The path parameter \"" + name + "\" must not be \".\" or \"..\"");
             }
             out.append(template, i, open).append(pathEncode(value));
             i = close + 1;

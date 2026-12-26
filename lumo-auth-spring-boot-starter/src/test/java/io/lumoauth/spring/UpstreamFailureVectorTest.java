@@ -266,6 +266,9 @@ class UpstreamFailureVectorTest {
                 assertThat(answer.headers().firstValue("WWW-Authenticate")).isEmpty();
                 // The key set is readable again: the same token passes, so the 503 was not a verdict about it.
                 broken.on("/orgs/acme/api/v1/.well-known/jwks.json", Reply.json(io.lumoauth.aauth.Jwks.of(other.key.publicJwk())));
+                // A failed fetch is remembered for 30 seconds. The test does not wait for that.
+                ((io.lumoauth.verify.IssuerKeys) org.springframework.test.util.ReflectionTestUtils.getField(
+                    second.getBean(io.lumoauth.verify.AccessTokenVerifier.class), "keys")).clear();
                 assertThat(HTTP.send(request, HttpResponse.BodyHandlers.ofString()).body()).isEqualTo("open");
             }
         }

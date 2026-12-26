@@ -105,6 +105,9 @@ public final class Jws {
         if (alg == null || !ALGORITHMS.contains(alg) || key == null || signature == null) {
             return false;
         }
+        if (key instanceof RSAKey rsa && !Jwk.rsaSizeAllowed(rsa.getModulus().bitLength())) {
+            return false;
+        }
         try {
             Signature verifier = signature(alg, key);
             verifier.initVerify(key);
@@ -123,6 +126,7 @@ public final class Jws {
     /**
      * Whether a JWK may verify (or sign) under {@code alg}: RSA for RS / PS, EC on the curve of the
      * ES algorithm, OKP Ed25519 for EdDSA. A key that declares an {@code alg} must declare this one.
+     * An RSA key must have 2048 to 8192 bits.
      */
     public static boolean keyFits(String alg, Jwk jwk) {
         if (alg == null || jwk == null || jwk.kty() == null) {
@@ -132,13 +136,24 @@ public final class Jws {
             return false;
         }
         return switch (alg) {
-            case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" -> "RSA".equals(jwk.kty());
+            case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" -> "RSA".equals(jwk.kty()) && rsaSizeFits(jwk);
             case "ES256" -> "EC".equals(jwk.kty()) && "P-256".equals(jwk.crv());
             case "ES384" -> "EC".equals(jwk.kty()) && "P-384".equals(jwk.crv());
             case "ES512" -> "EC".equals(jwk.kty()) && "P-521".equals(jwk.crv());
             case "EdDSA" -> "OKP".equals(jwk.kty()) && "Ed25519".equals(jwk.crv());
             default -> false;
         };
+    }
+
+    private static boolean rsaSizeFits(Jwk jwk) {
+        if (jwk.n() == null) {
+            return false;
+        }
+        try {
+            return Jwk.rsaSizeAllowed(new java.math.BigInteger(1, b64urlDecode(jwk.n())).bitLength());
+        } catch (LumoAuthValidationException e) {
+            return false;
+        }
     }
 
     /** The JWS algorithms that fit a key type: what a key of this kind can sign. */

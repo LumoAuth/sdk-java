@@ -69,7 +69,7 @@ public class LumoAuthAutoConfiguration {
             .orgId(props.getOrgId())
             .clientId(props.getAgent().getClientId())
             .clientSecret(props.getAgent().getClientSecret())
-            .apiKey(props.getAgent().getApiKey())
+            .apiKey(firstNonBlank(props.getAgent().getApiKey(), null))
             .privateKeyPem(props.getAgent().getPrivateKey())
             .keyId(props.getAgent().getKeyId())
             .profile(props.getAgent().getProfile())

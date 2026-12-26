@@ -12,6 +12,7 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
@@ -27,7 +28,7 @@ import java.util.Map;
  * code, and hands Spring Security the verified {@code code}, {@code state} and {@code iss} (or the
  * error). Spring Security then checks the state against the stored request as usual.
  *
- * <p>A refused response, and a callback without {@code response} when the sign-in asked for a signed
+ * <p>A refused response, a callback for an unknown registration, and a callback without {@code response} when the sign-in asked for a signed
  * one, reach Spring Security as {@code error=invalid_request}, so the sign-in fails and no code is used.
  * The starter's default filter chain adds it with {@code lumoauth.login.response-mode=jwt}. In your
  * own chain:
@@ -39,7 +40,9 @@ import java.util.Map;
 public final class LumoAuthJarmCallbackFilter extends OncePerRequestFilter {
 
     private static final Log log = LogFactory.getLog(LumoAuthJarmCallbackFilter.class);
-    private static final String CALLBACK_PREFIX = "/login/oauth2/code/";
+    /** The matcher that Spring Security uses for the callback, so both read an encoded path the same way. */
+    private static final PathPatternRequestMatcher CALLBACK =
+        PathPatternRequestMatcher.withDefaults().matcher("/login/oauth2/code/{registrationId}");
 
     private final LumoAuth lumo;
     private final ClientRegistrationRepository registrations;
@@ -57,17 +60,20 @@ public final class LumoAuthJarmCallbackFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !path(request).startsWith(CALLBACK_PREFIX);
+        return !CALLBACK.matches(request);
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws ServletException, IOException {
-        String registrationId = path(request).substring(CALLBACK_PREFIX.length());
+        String registrationId = CALLBACK.matcher(request).getVariables().get("registrationId");
         ClientRegistration registration = registrations.findByRegistrationId(registrationId);
         String signed = request.getParameter("response");
         if (registration == null) {
-            chain.doFilter(request, response);
+            // Nothing can be verified for an unknown registration, and Spring Security reads the registration
+            // from the stored request, not from the path.
+            log.warn("The sign-in callback names no known registration; refused");
+            chain.doFilter(new Parameters(request, refusal(request, "the callback names no known registration")), response);
             return;
         }
         if (signed == null || signed.isBlank()) {
@@ -105,12 +111,6 @@ public final class LumoAuthJarmCallbackFilter extends OncePerRequestFilter {
         if (value != null && !value.isEmpty()) {
             params.put(name, value);
         }
-    }
-
-    private static String path(HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        String context = request.getContextPath();
-        return context != null && !context.isEmpty() && uri.startsWith(context) ? uri.substring(context.length()) : uri;
     }
 
     /** The callback request with only the given parameters. */

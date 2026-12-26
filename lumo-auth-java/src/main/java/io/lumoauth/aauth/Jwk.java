@@ -58,7 +58,21 @@ public record Jwk(
         return Json.toMap(Json.mapper().valueToTree(this));
     }
 
-    /** Converts the JWK into a JCA public key for signature verification. */
+    /** The smallest and the largest RSA key that the SDK verifies with. A larger key costs too much time. */
+    private static final int RSA_MIN_BITS = 2048;
+    private static final int RSA_MAX_BITS = 8192;
+
+    /** Whether an RSA modulus of this size may be used to verify a signature: 2048 to 8192 bits. */
+    public static boolean rsaSizeAllowed(int bits) {
+        return bits >= RSA_MIN_BITS && bits <= RSA_MAX_BITS;
+    }
+
+    /**
+     * Converts the JWK into a JCA public key for signature verification.
+     *
+     * @throws LumoAuthValidationException the key type is not supported, a member is missing or malformed, or
+     *                                     an RSA key has fewer than 2048 or more than 8192 bits
+     */
     public PublicKey toPublicKey() {
         try {
             switch (kty == null ? "" : kty) {
@@ -77,6 +91,9 @@ public record Jwk(
                 }
                 case "RSA": {
                     BigInteger modulus = new BigInteger(1, b64urlDecode(n, "n"));
+                    if (!rsaSizeAllowed(modulus.bitLength())) {
+                        throw new LumoAuthValidationException("RSA keys must have 2048 to 8192 bits (got " + modulus.bitLength() + ")");
+                    }
                     BigInteger exponent = new BigInteger(1, b64urlDecode(e, "e"));
                     return KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
                 }

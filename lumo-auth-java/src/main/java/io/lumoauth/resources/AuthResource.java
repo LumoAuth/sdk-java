@@ -658,15 +658,19 @@ public final class AuthResource {
 
     /** The OIDC UserInfo claims for the client's own credential. */
     public UserInfo userinfo() {
-        return userinfo(null);
+        return http.call(Routes.OAUTH_USERINFO, null, ApiRequest.empty(), UserInfo.class);
     }
 
-    /** The OIDC UserInfo claims for an access token (null for the client's own credential). */
+    /**
+     * The OIDC UserInfo claims for an access token. For the client's own credential use {@link #userinfo()}.
+     *
+     * @throws LumoAuthValidationException the token is null or empty; nothing was sent
+     */
     public UserInfo userinfo(String accessToken) {
-        ApiRequest request = ApiRequest.empty();
-        if (!isBlank(accessToken)) {
-            request.header("Authorization", "Bearer " + accessToken);
+        if (isBlank(accessToken)) {
+            throw new LumoAuthValidationException("accessToken is required: use userinfo() for the client's own credential");
         }
+        ApiRequest request = ApiRequest.empty().header("Authorization", "Bearer " + accessToken);
         return http.call(Routes.OAUTH_USERINFO, null, request, UserInfo.class);
     }
 

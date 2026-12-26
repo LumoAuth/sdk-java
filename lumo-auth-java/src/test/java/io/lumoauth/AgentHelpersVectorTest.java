@@ -278,7 +278,8 @@ class AgentHelpersVectorTest {
         // The calls that would hand the key to another party throw before any request.
         assertThatThrownBy(() -> jit.delegateOnBehalfOf("USER_TOKEN")).isInstanceOf(LumoAuthConfigException.class)
             .hasMessageNotContaining(key);
-        assertThatThrownBy(() -> jit.callWithEscalation("GET", "https://api.example.com/files/1", null))
+        assertThatThrownBy(() -> jit.callWithEscalation("GET", "https://api.example.com/files/1", null,
+            JitContext.RequestOptions.DEFAULTS.allowedOrigins("https://api.example.com")))
             .isInstanceOf(LumoAuthConfigException.class).hasMessageNotContaining(key);
         assertThat(http.requests()).hasSize(9);
     }

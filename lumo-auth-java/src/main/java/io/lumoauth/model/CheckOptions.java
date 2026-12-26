@@ -1,5 +1,7 @@
 package io.lumoauth.model;
 
+import io.lumoauth.errors.LumoAuthValidationException;
+
 import java.util.Map;
 
 /**
@@ -18,6 +20,9 @@ import java.util.Map;
  * Without that right the server answers 403 {@code INSUFFICIENT_PERMISSIONS}; an id that
  * is not in the organization gets 404 {@code SUBJECT_NOT_FOUND}.
  *
+ * <p>An empty ID, or null given to {@link #forUser}, {@link #forAgent}, {@link #user} or {@link #agent},
+ * is a {@link LumoAuthValidationException}. It never means the caller.
+ *
  * @param context attributes for ABAC evaluation alongside the RBAC decision
  * @param userId  the LumoAuth user id (a UUID, the {@code sub} claim of that user's tokens)
  *                of the user that the check is about
@@ -30,8 +35,9 @@ public record CheckOptions(Map<String, Object> context, String userId, String ag
 
     public CheckOptions {
         context = Models.map(context);
-        userId = Models.blankToNull(userId);
-        agentId = Models.blankToNull(agentId);
+        // A blank ID is most often a missing session. It must not turn into a check of the caller.
+        requireId(userId == null || !userId.isBlank(), "user");
+        requireId(agentId == null || !agentId.isBlank(), "agent");
         if (userId != null && agentId != null) {
             throw new IllegalArgumentException("set either userId or agentId, not both");
         }
@@ -39,17 +45,29 @@ public record CheckOptions(Map<String, Object> context, String userId, String ag
 
     /** The 1.0 two-argument form: context and a user id. */
     public CheckOptions(Map<String, Object> context, String userId) {
-        this(context, userId, null);
+        this(context, requireId(userId, "user"), null);
+    }
+
+    private static String requireId(String id, String what) {
+        requireId(id != null && !id.isBlank(), what);
+        return id;
+    }
+
+    private static void requireId(boolean given, String what) {
+        if (!given) {
+            throw new LumoAuthValidationException("the " + what + " ID of the check is empty. For a check about the caller itself, "
+                + "leave the " + what + " out");
+        }
     }
 
     /** A check about the user with this LumoAuth user id (UUID). */
     public static CheckOptions forUser(String userId) {
-        return new CheckOptions(null, userId, null);
+        return new CheckOptions(null, requireId(userId, "user"), null);
     }
 
     /** A check about the agent with this agent id ({@code agt_…}). */
     public static CheckOptions forAgent(String agentId) {
-        return new CheckOptions(null, null, agentId);
+        return new CheckOptions(null, null, requireId(agentId, "agent"));
     }
 
     public static CheckOptions withContext(Map<String, Object> context) {
@@ -62,11 +80,11 @@ public record CheckOptions(Map<String, Object> context, String userId, String ag
 
     /** A copy about this user; clears any agent. */
     public CheckOptions user(String newUserId) {
-        return new CheckOptions(context, newUserId, null);
+        return new CheckOptions(context, requireId(newUserId, "user"), null);
     }
 
     /** A copy about this agent; clears any user. */
     public CheckOptions agent(String newAgentId) {
-        return new CheckOptions(context, null, newAgentId);
+        return new CheckOptions(context, null, requireId(newAgentId, "agent"));
     }
 }

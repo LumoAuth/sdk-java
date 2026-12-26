@@ -69,9 +69,10 @@ public final class AuthorizationCodeFlow {
         }
     }
 
+    private static final System.Logger LOG = System.getLogger("io.lumoauth.web");
+
     private final LumoAuth lumo;
     private final String clientId;
-    private final String clientSecret;
     private final String redirectUri;
     private final String scope;
     private final boolean usePar;
@@ -92,7 +93,6 @@ public final class AuthorizationCodeFlow {
         }
         this.lumo = b.lumo;
         this.clientId = b.clientId;
-        this.clientSecret = b.clientSecret;
         this.redirectUri = b.redirectUri;
         this.scope = b.scope == null || b.scope.isBlank() ? AuthorizationUrlRequest.DEFAULT_SCOPE : b.scope;
         this.usePar = b.usePar;
@@ -231,15 +231,20 @@ public final class AuthorizationCodeFlow {
         return Optional.of(new SignedIn(session.user(), refreshed, expiry(refreshed)));
     }
 
-    /** Best-effort server-side revocation of a session's refresh token, for sign-out. Never throws. */
+    /**
+     * Best-effort server-side revocation of a session's refresh token, for sign-out, with the client
+     * authentication of this flow. It never throws. A failure is logged as a warning on
+     * {@code io.lumoauth.web}: the refresh token then stays valid until it expires.
+     */
     public void revoke(SignedIn session) {
         if (session == null || session.tokens().refreshToken() == null || session.tokens().refreshToken().isEmpty()) {
             return;
         }
         try {
-            lumo.auth().revoke(RevokeRequest.refreshToken(session.tokens().refreshToken(), clientId, clientSecret));
-        } catch (RuntimeException ignored) {
+            lumo.auth().revoke(RevokeRequest.refreshToken(session.tokens().refreshToken(), clientId, null), clientAuthentication);
+        } catch (RuntimeException e) {
             // A failure here must not strand the user in a session they asked to end.
+            LOG.log(System.Logger.Level.WARNING, "could not revoke a refresh token at sign-out: " + e.getMessage());
         }
     }
 

@@ -1,9 +1,13 @@
 package io.lumoauth;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import io.lumoauth.errors.ErrorCodes;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthNetworkException;
+import io.lumoauth.errors.LumoAuthPermissionDeniedException;
 import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.internal.ApiRequest;
+import io.lumoauth.internal.HttpTransport;
 import io.lumoauth.internal.Json;
 import io.lumoauth.model.CreateTaskRequest;
 import io.lumoauth.model.EvaluateTaskRequest;
@@ -14,12 +18,15 @@ import io.lumoauth.model.TokenExchangeRequest;
 import io.lumoauth.model.WaitOptions;
 
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Manages one ephemeral task and the scoped permissions requested under it.
@@ -54,8 +61,22 @@ public final class JitContext implements AutoCloseable {
      * @param waitForDecision whether to poll a pending request until a human decides (default true)
      * @param polling         the polling parameters while waiting; defaults to {@link WaitOptions#JIT_DEFAULTS}
      * @param taskId          overrides the context's current task
+     * @param allowedDetails what {@link JitContext#callWithEscalation} may request, or null
+     * @param allowDetails            asked before {@link JitContext#callWithEscalation} requests a permission, or null
+     * @param allowedOrigins  other origins that {@link JitContext#callWithEscalation} may send the agent's token to
      */
-    public record RequestOptions(String justification, int ttl, boolean waitForDecision, WaitOptions polling, String taskId) {
+    public record RequestOptions(String justification, int ttl, boolean waitForDecision, WaitOptions polling, String taskId,
+                                 List<Map<String, Object>> allowedDetails, EscalationPolicy allowDetails, List<String> allowedOrigins) {
+
+        public RequestOptions {
+            allowedOrigins = allowedOrigins == null ? List.of() : List.copyOf(allowedOrigins);
+            allowedDetails = allowedDetails == null ? null : List.copyOf(allowedDetails);
+        }
+
+        /** The options without a limit for {@link JitContext#callWithEscalation}. */
+        public RequestOptions(String justification, int ttl, boolean waitForDecision, WaitOptions polling, String taskId) {
+            this(justification, ttl, waitForDecision, polling, taskId, null, null, null);
+        }
 
         public static final RequestOptions DEFAULTS = new RequestOptions(null, 0, true, null, null);
 
@@ -64,22 +85,72 @@ public final class JitContext implements AutoCloseable {
         }
 
         public RequestOptions ttl(int seconds) {
-            return new RequestOptions(justification, seconds, waitForDecision, polling, taskId);
+            return new RequestOptions(justification, seconds, waitForDecision, polling, taskId, allowedDetails, allowDetails, allowedOrigins);
         }
 
         /** Return a pending request immediately instead of polling for the human decision. */
         public RequestOptions noWait() {
-            return new RequestOptions(justification, ttl, false, polling, taskId);
+            return new RequestOptions(justification, ttl, false, polling, taskId, allowedDetails, allowDetails, allowedOrigins);
         }
 
         public RequestOptions polling(WaitOptions value) {
-            return new RequestOptions(justification, ttl, waitForDecision, value, taskId);
+            return new RequestOptions(justification, ttl, waitForDecision, value, taskId, allowedDetails, allowDetails, allowedOrigins);
         }
 
         public RequestOptions taskId(String value) {
-            return new RequestOptions(justification, ttl, waitForDecision, polling, value);
+            return new RequestOptions(justification, ttl, waitForDecision, polling, value, allowedDetails, allowDetails, allowedOrigins);
+        }
+
+        /**
+         * The permissions that {@link JitContext#callWithEscalation} may request when the called API asks for
+         * one. The request must be no broader than one entry of this list: the same {@code type}, only
+         * {@code actions}, {@code locations} and other list values that the entry names, and the same value for
+         * every other member. A request that leaves out a member of the entry, or has a member that the entry
+         * does not name, is refused. There is no wildcard.
+         *
+         * <pre>{@code
+         * RequestOptions.DEFAULTS.allowedDetails(List.of(
+         *     Map.of("type", "payment_initiation", "actions", List.of("initiate"))));
+         * }</pre>
+         */
+        public RequestOptions allowedDetails(List<Map<String, Object>> allowed) {
+            return new RequestOptions(justification, ttl, waitForDecision, polling, taskId, allowed, allowDetails, allowedOrigins);
+        }
+
+        /**
+         * A check of your own before {@link JitContext#callWithEscalation} requests a permission. With
+         * {@link #allowedDetails} too, both must allow the request.
+         */
+        public RequestOptions allowDetails(EscalationPolicy policy) {
+            return new RequestOptions(justification, ttl, waitForDecision, polling, taskId, allowedDetails, policy, allowedOrigins);
+        }
+
+        /**
+         * Other origins that {@link JitContext#callWithEscalation} may send the agent's token to, for example
+         * {@code https://api.example.com}. Without them, the token goes to LumoAuth only. An entry is an exact
+         * origin without a path: {@code https}, or {@code http} for {@code localhost}, {@code 127.0.0.1} and
+         * {@code [::1]}. Write the origins in your code, and never build one from the URL of the call.
+         */
+        public RequestOptions allowedOrigins(String... origins) {
+            return new RequestOptions(justification, ttl, waitForDecision, polling, taskId, allowedDetails, allowDetails,
+                List.of(origins));
         }
     }
+
+    /** Says whether an API may make this agent request a permission. See {@link RequestOptions#allowDetails}. */
+    @FunctionalInterface
+    public interface EscalationPolicy {
+
+        /**
+         * @param authorizationDetails the permission that the API asks for (an RFC 9396 entry, read-only)
+         * @param origin               the origin of the API, for example {@code https://api.example.com}
+         * @return true to request the permission
+         */
+        boolean allows(Map<String, Object> authorizationDetails, String origin);
+    }
+
+    /** The RFC 9396 members that are lists of strings. */
+    private static final Set<String> LIST_MEMBERS = Set.of("actions", "locations", "datatypes", "privileges");
 
     private final TokenSource source;
     private final LumoAuth client;
@@ -99,6 +170,9 @@ public final class JitContext implements AutoCloseable {
     public JitContext(TokenSource source, String delegatedToken) {
         if (source == null) {
             throw new LumoAuthConfigException("a token source is required (pass a LumoAgent)");
+        }
+        if (delegatedToken != null && delegatedToken.isBlank()) {
+            throw new LumoAuthConfigException("the delegated token is empty: give a token, or leave it out to use the agent's own");
         }
         this.source = source;
         this.delegatedToken = delegatedToken;
@@ -278,15 +352,30 @@ public final class JitContext implements AutoCloseable {
 
     /**
      * Makes a request and, if the server answers 403 with an
-     * {@code Insufficient-Authorization-Details} header, requests exactly the
-     * permission that header names, obtains a JIT token, and retries once.
+     * {@code Insufficient-Authorization-Details} header, requests the permission that
+     * header names, obtains a JIT token, and retries once.
      *
-     * <p>This is the auto-escalation path: the resource server states what it
-     * needs and the agent asks for that and nothing more. When the escalation is
-     * not approved, the original 403 is returned unchanged.
+     * <p>The called API names the permission, so you say which ones it may name:
+     * {@link RequestOptions#allowedDetails} lists them, and
+     * {@link RequestOptions#allowDetails} is a check of your own. When the escalation is
+     * not approved, or the header cannot be read, the original 403 is returned unchanged.
+     *
+     * <p>The request carries the agent's access token, so {@code url} must use {@code https://}
+     * ({@code http://} only for {@code localhost}, {@code 127.0.0.1} and {@code [::1]}), and no
+     * redirect is followed. The token goes to LumoAuth, and to the origins that
+     * {@link RequestOptions#allowedOrigins} lists.
+     *
+     * @throws LumoAuthValidationException       the URL is not such an address, or its origin is not listed;
+     *                                           nothing was sent
+     * @throws LumoAuthPermissionDeniedException the API asks for a permission that the options do not allow, or
+     *                                           the options have no limit; no permission was requested
      */
     public HttpResponse<byte[]> callWithEscalation(String method, String url, Object body, RequestOptions options) {
-        HttpResponse<byte[]> response = client.transport().sendRaw(method, url, requestWith(body, bearer()));
+        String origin = escalationOrigin(url);
+        client.transport().requireTokenDestination(url, options == null ? List.of() : options.allowedOrigins());
+        boolean bound = client.transport().dpop().isPresent();
+        HttpResponse<byte[]> response = client.transport().sendRaw(method, url,
+            bodyOf(body).accessToken(bearer(), bound).noRedirects());
         if (response.statusCode() != 403) {
             return response;
         }
@@ -301,21 +390,100 @@ public final class JitContext implements AutoCloseable {
             // The server's hint is unusable; hand back the original 403.
             return response;
         }
-        RequestOptions opts = options == null ? RequestOptions.justification("Required for user request") : options;
+        RequestOptions opts = options == null ? RequestOptions.DEFAULTS : options;
+        requireAllowed(required, origin, opts);
+        if (opts.justification() == null || opts.justification().isBlank()) {
+            opts = new RequestOptions("The API at " + origin + " asked for this permission", opts.ttl(), opts.waitForDecision(),
+                opts.polling(), opts.taskId());
+        }
         JitRequest result = requestPermission(required, opts);
         if (!result.approved()) {
             return response; // escalation refused: the original 403 stands
         }
-        return call(token(result.requestId()), method, url, body);
+        // A JIT token is not bound to a key, so it goes out as a bearer token also for an agent with DPoP.
+        return client.transport().sendRaw(method, url, requestWith(body, token(result.requestId())).noRedirects());
     }
 
+    /**
+     * {@link #callWithEscalation(String, String, Object, RequestOptions)} without options. It calls LumoAuth
+     * only, and it allows no escalation: a 403 that asks for a permission throws {@link LumoAuthPermissionDeniedException}.
+     */
     public HttpResponse<byte[]> callWithEscalation(String method, String url, Object body) {
         return callWithEscalation(method, url, body, null);
     }
 
+    /** The origin of the called API, without a default port. Only https, and http on this machine, is accepted. */
+    private String escalationOrigin(String url) {
+        boolean path = url != null && url.startsWith("/");
+        String origin = HttpTransport.origin(path ? client.baseUrl() : url);
+        if (origin == null || !origin.startsWith("https://")
+            && !origin.matches("http://(localhost|127\\.0\\.0\\.1|\\[::1]):\\d+")) {
+            throw new LumoAuthValidationException("callWithEscalation sends the agent's access token, so the URL must use "
+                + "https:// (http:// only for localhost, 127.0.0.1 and [::1])");
+        }
+        return origin.startsWith("https://") ? origin.replaceFirst(":443$", "") : origin.replaceFirst(":80$", "");
+    }
+
+    private static void requireAllowed(Map<String, Object> required, String origin, RequestOptions options) {
+        List<Map<String, Object>> allowed = options.allowedDetails();
+        EscalationPolicy policy = options.allowDetails();
+        String reason;
+        if (allowed == null && policy == null) {
+            reason = "no permission is allowed for this call";
+        } else if (allowed != null && allowed.stream().noneMatch(entry -> withinLimits(required, entry))) {
+            reason = "allowedDetails does not contain it";
+        } else if (policy != null && !policy.allows(Collections.unmodifiableMap(required), origin)) {
+            reason = "allowDetails refused it";
+        } else {
+            return;
+        }
+        String asked = Json.encodeToString(required);
+        throw new LumoAuthPermissionDeniedException(403, ErrorCodes.PERMISSION_DENIED, "the API at " + origin
+            + " asks for the permission " + (asked.length() > 500 ? asked.substring(0, 500) + "..." : asked) + ", and "
+            + reason + ". To allow it, set RequestOptions.allowedDetails or RequestOptions.allowDetails", null);
+    }
+
+    /**
+     * Whether the permission is no broader than {@code allowed}: the same members, each within the allowed
+     * value. This is stricter than the coverage check of a JIT token, which ignores a member that it does not
+     * know: here that member goes into the request.
+     */
+    private static boolean withinLimits(Map<String, Object> required, Map<String, Object> allowed) {
+        return required.get("type") instanceof String type && !type.isBlank()
+            && required.keySet().equals(allowed.keySet())
+            && required.entrySet().stream().allMatch(e -> memberWithin(e.getKey(), e.getValue(), allowed.get(e.getKey())));
+    }
+
+    private static boolean memberWithin(String name, Object asked, Object limit) {
+        if (LIST_MEMBERS.contains(name)
+            && !(asked instanceof List<?> values && values.stream().allMatch(String.class::isInstance))) {
+            return false;
+        }
+        if (name.equals("identifier") && !(asked instanceof String id && !id.isBlank())) {
+            return false;
+        }
+        if (asked instanceof List<?> values) {
+            return !values.isEmpty() && limit instanceof List<?> most
+                && values.stream().allMatch(value -> most.stream().anyMatch(one -> sameValue(one, value)));
+        }
+        return sameValue(limit, asked);
+    }
+
+    /** Compares two values as JSON, so that the integer 5 of the caller equals the 5 of an answer. */
+    private static boolean sameValue(Object limit, Object asked) {
+        return limit != null && asked != null && jsonOf(limit).equals(jsonOf(asked));
+    }
+
+    private static JsonNode jsonOf(Object value) {
+        return Json.tryParse(Json.encodeVerbatimToString(value).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static ApiRequest bodyOf(Object body) {
+        return body == null ? ApiRequest.empty() : ApiRequest.json(body);
+    }
+
     private static ApiRequest requestWith(Object body, String bearer) {
-        ApiRequest request = body == null ? ApiRequest.empty() : ApiRequest.json(body);
-        return request.header("Authorization", "Bearer " + bearer);
+        return bodyOf(body).accessToken(bearer, false);
     }
 
     /** Reads the base64-encoded RFC 9396 object a resource server sends in Insufficient-Authorization-Details. */

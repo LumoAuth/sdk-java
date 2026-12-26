@@ -32,8 +32,10 @@ import java.util.Set;
  * throttled refetch for an unknown {@code kid}) fits the {@code alg} and verifies the signature;
  * {@code exp} and {@code nbf} with a clock skew (60 s); {@code aud} contains the resource; {@code sub}
  * is set; {@code token_use} is not {@code test}; and a token with {@code cnf.jkt} arrives with the
- * {@code DPoP} scheme and a valid proof of that key ({@code ath}, single-use {@code jti}). Not checked:
- * revocation before {@code exp} (use introspection for that).
+ * {@code DPoP} scheme and a valid proof of that key ({@code ath}, single-use {@code jti}). A token whose
+ * {@code cnf} has no {@code jkt} (for example a token that is bound to a certificate) is refused, because
+ * this verifier cannot check that binding. Not checked: revocation before {@code exp} (use introspection
+ * for that).
  *
  * <p>Thread-safe; keep one per resource.
  */
@@ -167,6 +169,10 @@ public final class AccessTokenVerifier {
         }
 
         String jkt = claims.get("cnf") instanceof Map<?, ?> cnf && cnf.get("jkt") instanceof String j && !j.isEmpty() ? j : null;
+        if (jkt == null && claims.get("cnf") != null) {
+            // Bound to something else, such as a certificate. Nothing here can check that.
+            throw new TokenVerificationException(code, "the access token is bound to a key that this verifier cannot check");
+        }
         if (jkt != null) {
             bindToProof(token, jkt, dpop);
         } else if (requireDpop) {
@@ -215,11 +221,8 @@ public final class AccessTokenVerifier {
         if (dpop.proof() == null || dpop.proof().isEmpty()) {
             throw new TokenVerificationException(code, "a DPoP proof is required for a DPoP-bound token");
         }
-        DpopProofVerifier.VerifiedProof proof = DpopProofVerifier.verify(dpop.proof(), dpop.method(), dpop.url(), token,
-            dpop.nonce(), replay, clock, dpopProofMaxAge);
-        if (!proof.thumbprint().equals(jkt)) {
-            throw new TokenVerificationException(code, "the DPoP key does not match the token's binding");
-        }
+        DpopProofVerifier.verify(dpop.proof(), dpop.method(), dpop.url(), token, dpop.nonce(), replay, clock,
+            dpopProofMaxAge, jkt);
     }
 
     static List<String> audiences(Object aud) {

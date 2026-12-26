@@ -5,6 +5,7 @@ import io.lumoauth.errors.LumoAuthBudgetExceededException;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthPermissionDeniedException;
 import io.lumoauth.errors.LumoAuthValidationException;
+import io.lumoauth.internal.Credentials;
 import io.lumoauth.internal.EnrollmentStore;
 import io.lumoauth.internal.Env;
 import io.lumoauth.internal.HttpTransport;
@@ -218,7 +219,7 @@ public final class LumoAgent implements ConfidentialClient {
         this.clientId = id;
         this.assertionSigner = signer;
         this.assertionAudience = assertionAudience;
-        this.clientSecret = secret;
+        this.clientSecret = Credentials.checkSecret("clientSecret", secret);
         this.apiKey = key;
         this.enrollment = stored;
         this.missingCredential = missing;
@@ -1182,10 +1183,10 @@ public final class LumoAgent implements ConfidentialClient {
         /**
          * For an agent with the API key identity type: its key ({@code agk_...}). The key is the
          * credential of every request, so the agent requests no token and sends no DPoP proof.
-         * Defaults to {@code $LUMOAUTH_AGENT_API_KEY}.
+         * Defaults to {@code $LUMOAUTH_AGENT_API_KEY}. Null means "not given", and an empty value is an error.
          */
         public Builder apiKey(String value) {
-            this.apiKey = value;
+            this.apiKey = Credentials.optional("apiKey", value);
             return this;
         }
 

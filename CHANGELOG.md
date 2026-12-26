@@ -140,6 +140,48 @@ The next release is a major version. Each change below has one migration line.
   Before: the verifier accepted a proof that was up to 300 seconds old, and it remembered a `jti` for
   300 seconds. / Now: a proof older than 60 seconds is refused; set
   `dpopProofMaxAge(Duration.ofSeconds(300))` for the earlier window.
+- **Security, JIT permissions:** `callWithEscalation` requests a permission that an API asks for only
+  within limits that you set. The URL must use `https` (or a loopback host), and the call follows no redirect.
+  The default justification names the API's origin.
+  Before: every permission that the API named was requested. / Now: pass
+  `RequestOptions.DEFAULTS.allowedDetails(...)` or `.allowDetails(...)`. Without one of them, a 403 with a
+  challenge throws `LumoAuthPermissionDeniedException`.
+- **Security, JIT permissions:** `callWithEscalation` sends the agent's token to LumoAuth, and to the origins that
+  you list. Another origin throws `LumoAuthValidationException`, and nothing is sent. The record `RequestOptions`
+  has a new last component, `allowedOrigins`.
+  Before: the token went to every `https` URL. / Now: add
+  `RequestOptions.allowedOrigins("https://files.acme.com")` to the call.
+- **Security, delegation:** `DelegationChain.request` and `requestRaw` send the delegated token only to
+  LumoAuth's address.
+  Before: a full URL of another origin got the token. / Now: it throws `LumoAuthValidationException`; use
+  `exchangeForResource` to get a token for another API, and send that token yourself.
+- **Security, checks:** `CheckOptions` refuses a user or agent ID that is null or blank.
+  Before: the check ran about the caller's own credential. / Now: it throws `LumoAuthValidationException`;
+  use `CheckOptions.NONE` or `withContext(...)` for a check about the caller.
+- **Security, credentials:** an API key or an access token that is set but blank throws
+  `LumoAuthConfigException`, and `auth().userinfo(token)` throws `LumoAuthValidationException` for a null or
+  blank token. A request fails when a `TokenProvider` returns a blank token. `null` still means that the
+  client uses its API key. A credential with a control character or a character outside ASCII is refused
+  too, and no message shows it.
+  Before: a blank value fell back to another credential. / Now: return `null` from a `TokenProvider` when
+  there is no user token, call `userinfo()` without an argument for the client's own token, and trim a
+  value that you read from a file.
+- **Security, AAuth:** `verifyProofOfPossession` accepts a signature once and for at most 300 seconds, and
+  requires that it covers the whole request with `Content-Digest`.
+  Before: a signature had no maximum age. / Now: verify each request once. With several replicas, pass a
+  shared `DpopReplayCache` to the new overload.
+- **Security, tokens:** `AccessTokenVerifier` refuses a token whose `cnf` claim has no `jkt`.
+  Before: it was accepted as a bearer token. / Now: use DPoP for tokens that are bound to a key.
+- **Security, keys:** an RSA key must have 2048 to 8192 bits, for access tokens, DPoP proofs and AAuth.
+  Before: other sizes were accepted. / Now: replace a key outside these sizes.
+- **Security, paths:** an ID that is exactly `.` or `..` throws `LumoAuthValidationException` before a request.
+  Before: the request went to another path. / Now: no change is needed for IDs from LumoAuth.
+- **Security, JIT tokens:** `JitToken.covers` throws `LumoAuthValidationException` for a required entry with
+  a malformed member, for example `actions` that is not a list of strings.
+  Before: the member was ignored. / Now: write `"actions", List.of("transfer")`.
+- **Answers:** an answer over 32 MiB, and a key set or metadata document over 1 MiB, is refused. The
+  timeout covers the whole answer and not only its headers.
+  Before: there was no limit. / Now: set a longer `timeout(...)` for large downloads.
 
 ### Added
 
@@ -279,6 +321,23 @@ The next release is a major version. Each change below has one migration line.
   U+007F to U+009F, for example a line feed, a tab or DEL) throws `LumoAuthValidationException` before a
   request, and the message does not repeat the value. A space is allowed.
   Before: the SDK sent such a name to LumoAuth. / Now: the SDK refuses it, as LumoAuth does.
+- **Security, key sets:** the verifiers keep an issuer's keys for 10 minutes and not for an hour. When a
+  refresh fails, they use the keys until one hour after the last successful fetch. A failed fetch is not
+  repeated for 30 seconds, and concurrent requests share one fetch.
+- **Security, local development:** `skipCertValidation(true)` applies only to that client's connections. It
+  no longer turns off the host name check for the whole process.
+- **Security, errors:** the message of a network error names the route and not the values in it.
+- **Generated client:** the HTTP client in `apiClientConfig()` follows no redirect. The README shows the
+  same setting for OkHttp.
+- **Sign-out:** `AuthorizationCodeFlow.revoke` authenticates as the flow does, also with a private key. A
+  failed revocation is logged as a warning by `io.lumoauth.web`.
+- **Delegation:** a token exchange that ends after the session got another user's token is not kept.
+- **Security (Spring Boot starter):** `@RequirePermission` and `@RequirePoppySession` also apply when the bean
+  is reached through an interface proxy. A guarded method whose annotation cannot be read is denied.
+- **Security (Spring Boot starter):** with `lumoauth.login.response-mode: jwt`, an unsigned response is
+  refused under every spelling of the callback address.
+- **Security (Spring Boot starter):** a caller without a name is not authenticated for a check. Before, the
+  check could run about the application.
 
 ## 2.0.0 — 2026-12-16
 

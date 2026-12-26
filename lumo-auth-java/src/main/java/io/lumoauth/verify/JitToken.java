@@ -1,5 +1,6 @@
 package io.lumoauth.verify;
 
+import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.model.Models;
 
 import java.util.ArrayList;
@@ -36,6 +37,10 @@ public record JitToken(List<Map<String, Object>> authorizationDetails, String su
      * names {@code actions}, the approved {@code actions} contain {@code *} or every one of them; the
      * same for {@code locations}; and when the required entry names an {@code identifier}, the approved
      * {@code identifier} equals it or is {@code *}.
+     *
+     * @throws LumoAuthValidationException a required entry is malformed: {@code actions} or {@code locations} is
+     *                                     not a list of strings, or {@code identifier} is not a non-empty string.
+     *                                     Leave a member out when the operation has no such limit.
      */
     public List<Map<String, Object>> missing(List<Map<String, Object>> required) {
         List<Map<String, Object>> out = new ArrayList<>();
@@ -43,6 +48,7 @@ public record JitToken(List<Map<String, Object>> authorizationDetails, String su
             return out;
         }
         for (Map<String, Object> entry : required) {
+            requireWellFormed(entry);
             if (authorizationDetails.stream().noneMatch(granted -> entryCovers(entry, granted))) {
                 out.add(entry);
             }
@@ -50,8 +56,21 @@ public record JitToken(List<Map<String, Object>> authorizationDetails, String su
         return out;
     }
 
+    /** Refuses a required entry whose limits could not be read: ignoring them would widen the approval. */
+    private static void requireWellFormed(Map<String, Object> entry) {
+        for (String name : List.of("actions", "locations")) {
+            if (entry.get(name) != null && !isTextList(entry.get(name))) {
+                throw new LumoAuthValidationException("a required entry is malformed: " + name + " must be a list of strings");
+            }
+        }
+        if (entry.containsKey("identifier") && !(entry.get("identifier") instanceof String id && !id.isBlank())) {
+            throw new LumoAuthValidationException("a required entry is malformed: identifier must be a non-empty string");
+        }
+    }
+
+    /** Whether {@code granted} covers {@code required}. A malformed member on either side is not covered. */
     static boolean entryCovers(Map<String, Object> required, Map<String, Object> granted) {
-        if (!(required.get("type") instanceof String type)) {
+        if (!(required.get("type") instanceof String type) || type.isBlank()) {
             return false;
         }
         Object grantedType = granted.get("type");
@@ -62,21 +81,26 @@ public record JitToken(List<Map<String, Object>> authorizationDetails, String su
             || !listCovers(required.get("locations"), granted.get("locations"))) {
             return false;
         }
-        if (required.get("identifier") instanceof String id && !id.isEmpty()) {
+        if (required.containsKey("identifier")) {
             Object grantedId = granted.get("identifier");
-            return id.equals(grantedId) || "*".equals(grantedId);
+            return required.get("identifier") instanceof String id && !id.isBlank()
+                && (id.equals(grantedId) || "*".equals(grantedId));
         }
         return true;
     }
 
     private static boolean listCovers(Object required, Object granted) {
-        if (!(required instanceof List<?> wanted) || wanted.isEmpty()) {
+        if (required == null) {
             return true;
         }
-        if (!(granted instanceof List<?> have)) {
+        if (!isTextList(required)) {
             return false;
         }
-        List<String> haveText = have.stream().map(String::valueOf).toList();
-        return haveText.contains("*") || wanted.stream().map(String::valueOf).allMatch(haveText::contains);
+        List<?> wanted = (List<?>) required;
+        return wanted.isEmpty() || isTextList(granted) && (((List<?>) granted).contains("*") || ((List<?>) granted).containsAll(wanted));
+    }
+
+    private static boolean isTextList(Object value) {
+        return value instanceof List<?> list && list.stream().allMatch(String.class::isInstance);
     }
 }

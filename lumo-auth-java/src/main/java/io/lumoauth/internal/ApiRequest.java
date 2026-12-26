@@ -24,9 +24,13 @@ public final class ApiRequest {
     private boolean noCredentials;
     private boolean external;
     private boolean dpopProof;
+    private String dpopToken;
     private BiConsumer<Map<String, String>, Map<String, String>> authenticator;
     private Duration timeout;
     private String traceparent;
+    private boolean noRedirects;
+    private boolean metadata;
+    private String label;
 
     public static ApiRequest empty() {
         return new ApiRequest();
@@ -110,6 +114,16 @@ public final class ApiRequest {
     }
 
     /**
+     * Presents this access token instead of the client's credential, on any origin. A {@code bound}
+     * token goes out as {@code DPoP} with a proof that carries its {@code ath}: the transport needs a signer.
+     */
+    public ApiRequest accessToken(String token, boolean bound) {
+        header("Authorization", (bound ? "DPoP " : "Bearer ") + token);
+        this.dpopToken = bound ? token : null;
+        return this;
+    }
+
+    /**
      * Client authentication that is applied to each attempt: it adds form fields and headers to copies of
      * the request's own. A request that is sent again (after {@code use_dpop_nonce}) thereby carries a new
      * client assertion or attestation PoP: LumoAuth accepts each {@code jti} once.
@@ -131,6 +145,36 @@ public final class ApiRequest {
     public ApiRequest traceparent(String value) {
         this.traceparent = value;
         return this;
+    }
+
+    /** Follows no redirect, also not one on the origin of the request: the caller gets the 3xx answer. */
+    public ApiRequest noRedirects() {
+        this.noRedirects = true;
+        return this;
+    }
+
+    /** Marks a discovery document, a key set or other metadata: the answer may have 1 MiB, not 32 MiB. */
+    public ApiRequest metadata() {
+        this.metadata = true;
+        return this;
+    }
+
+    /** What an error message calls the address of this request, for a path that can hold a secret ID. */
+    ApiRequest label(String value) {
+        this.label = value;
+        return this;
+    }
+
+    boolean isNoRedirects() {
+        return noRedirects;
+    }
+
+    int bodyLimit() {
+        return metadata ? BoundedBody.METADATA_LIMIT : BoundedBody.DEFAULT_LIMIT;
+    }
+
+    String labelValue() {
+        return label;
     }
 
     String traceparentValue() {
@@ -171,6 +215,10 @@ public final class ApiRequest {
 
     BiConsumer<Map<String, String>, Map<String, String>> authenticatorValue() {
         return authenticator;
+    }
+
+    String dpopTokenValue() {
+        return dpopToken;
     }
 
     boolean wantsDpopProof() {

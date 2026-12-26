@@ -12,6 +12,7 @@ import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.jose.DpopProofSigner;
 
 import java.io.IOException;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -34,8 +35,9 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 /**
  * The transport shared by every resource namespace. It
@@ -147,11 +149,16 @@ public final class HttpTransport {
             this.baseUrl = stripTrailingSlash(cfg.baseUrl());
         }
         this.orgId = emptyToNull(cfg.orgId());
-        this.apiKey = emptyToNull(cfg.apiKey());
+        this.apiKey = Credentials.check("the API key", emptyToNull(cfg.apiKey()));
         this.tokenProvider = cfg.tokenProvider();
         this.timeout = cfg.timeout() == null || cfg.timeout().isZero() || cfg.timeout().isNegative()
             ? DEFAULT_TIMEOUT : cfg.timeout();
         this.headers = cfg.headers() == null ? Map.of() : Map.copyOf(cfg.headers());
+        this.headers.forEach((name, value) -> {
+            if (isCredentialHeader(name)) {
+                Credentials.check("the " + name + " header", value);
+            }
+        });
         this.userAgent = cfg.userAgent() == null || cfg.userAgent().isBlank() ? Version.userAgent() : cfg.userAgent();
         this.httpClient = cfg.httpClient() != null ? cfg.httpClient() : buildClient(this.timeout, cfg.skipCertValidation());
         this.dpop = cfg.dpop();
@@ -163,9 +170,7 @@ public final class HttpTransport {
             .connectTimeout(timeout)
             .followRedirects(HttpClient.Redirect.NEVER);
         if (skipCertValidation) {
-            // Local development only. java.net.http has no per-client hostname
-            // verification switch, so the system property is set as well.
-            System.setProperty("jdk.internal.httpclient.disableHostnameVerification", "true");
+            // Local development only. It applies to this client alone.
             builder.sslContext(trustAllContext());
         }
         return builder.build();
@@ -174,23 +179,45 @@ public final class HttpTransport {
     private static SSLContext trustAllContext() {
         try {
             SSLContext context = SSLContext.getInstance("TLS");
-            context.init(null, new TrustManager[] {new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            }}, null);
+            context.init(null, new TrustManager[] {new TrustAll()}, null);
             return context;
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
             throw new LumoAuthConfigException("could not build an insecure TLS context: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Accepts every certificate for every host. The JDK leaves the host name check to an extended trust
+     * manager, so the check is off for the client that has this one, and for no other client.
+     */
+    private static final class TrustAll extends X509ExtendedTrustManager {
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType) {
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType) {
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) {
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) {
+        }
+
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {
+        }
+
+        @Override
+        public X509Certificate[] getAcceptedIssuers() {
+            return new X509Certificate[0];
         }
     }
 
@@ -264,7 +291,11 @@ public final class HttpTransport {
             return Optional.empty();
         }
         String token = tokenProvider.token();
-        return token == null || token.isEmpty() ? Optional.empty() : Optional.of(token);
+        if (token != null && token.isBlank()) {
+            throw new LumoAuthConfigException("the token provider returned an empty access token. "
+                + "Return null when there is no token for this request");
+        }
+        return Optional.ofNullable(Credentials.check("the access token", token));
     }
 
     // ── Route resolution ──────────────────────────────────────────────
@@ -275,7 +306,7 @@ public final class HttpTransport {
      */
     public Routes.Route resolve(String routeName, Map<String, String> params) {
         Routes.Route route = Routes.get(routeName);
-        String template = customDomain != null ? customDomainPath(route.path()) : route.path();
+        String template = templateOf(route);
         Map<String, String> filled = new LinkedHashMap<>();
         if (params != null) {
             filled.putAll(params);
@@ -287,7 +318,34 @@ public final class HttpTransport {
             }
             filled.put("orgId", orgId);
         }
-        return new Routes.Route(route.method(), Routes.buildPath(template, filled));
+        return new Routes.Route(route.method(), fillPath(template, filled));
+    }
+
+    /** The path template of a route on this transport's address. */
+    private String templateOf(Routes.Route route) {
+        return customDomain != null ? customDomainPath(route.path()) : route.path();
+    }
+
+    /**
+     * Fills a path template. A value of {@code .} or {@code ..} is refused: an address is normalized on
+     * its way, encoded or not, and the request would then reach another route.
+     */
+    private static String fillPath(String template, Map<String, String> params) {
+        params.forEach((name, value) -> {
+            if (value != null && (value.equals(".") || value.equals("..")) && template.contains("{" + name + "}")) {
+                throw new LumoAuthValidationException("the path parameter \"" + name + "\" must not be \".\" or \"..\"");
+            }
+        });
+        return Routes.buildPath(template, params);
+    }
+
+    /**
+     * The name of a route in an error message: its template with the organization filled in. The other
+     * parameters stay out, because some of them (an approval token) are secrets.
+     */
+    private String labelOf(String routeName) {
+        String template = templateOf(Routes.get(routeName));
+        return baseUrl + (orgId == null ? template : template.replace("{orgId}", orgId));
     }
 
     /**
@@ -302,7 +360,7 @@ public final class HttpTransport {
             throw new LumoAuthConfigException(
                 "org ID is required for this call - pass orgId to the builder or set LUMOAUTH_ORG_ID");
         }
-        return Routes.buildPath(Routes.ORG_SCOPED_PREFIX, Map.of("orgId", orgId)) + path;
+        return fillPath(Routes.ORG_SCOPED_PREFIX, Map.of("orgId", orgId)) + path;
     }
 
     // ── Custom domains ────────────────────────────────────────────────
@@ -372,7 +430,7 @@ public final class HttpTransport {
         if (customDomain == null || orgId == null) {
             return path;
         }
-        String own = Routes.buildPath(ORG_SEGMENT, Map.of("orgId", orgId));
+        String own = fillPath(ORG_SEGMENT, Map.of("orgId", orgId));
         if (path.equals(own)) {
             return "";
         }
@@ -384,13 +442,23 @@ public final class HttpTransport {
     /** Invokes a registry route and decodes the response into {@code type} (null for no body). */
     public <T> T call(String routeName, Map<String, String> params, ApiRequest request, Class<T> type) {
         Routes.Route route = resolve(routeName, params);
-        return send(route.method(), route.path(), request, type);
+        return send(route.method(), route.path(), labelled(routeName, request), type);
     }
 
     /** Invokes a registry route and returns the decoded JSON tree (null for an empty body). */
     public JsonNode callNode(String routeName, Map<String, String> params, ApiRequest request) {
         Routes.Route route = resolve(routeName, params);
-        return sendNode(route.method(), route.path(), request);
+        return sendNode(route.method(), route.path(), labelled(routeName, request));
+    }
+
+    /** Invokes a registry route and returns the response untouched, like {@link #sendRaw}. */
+    public HttpResponse<byte[]> callRaw(String routeName, Map<String, String> params, ApiRequest request) {
+        Routes.Route route = resolve(routeName, params);
+        return sendRaw(route.method(), route.path(), labelled(routeName, request));
+    }
+
+    private ApiRequest labelled(String routeName, ApiRequest request) {
+        return (request == null ? ApiRequest.empty() : request).label(labelOf(routeName));
     }
 
     /**
@@ -402,7 +470,7 @@ public final class HttpTransport {
         if (type == null || node == null) {
             return null;
         }
-        return Json.convert(node, type, pathOrUrl);
+        return Json.convert(node, type, describe(pathOrUrl, request));
     }
 
     /** Sends and returns the decoded JSON tree, mapping non-2xx statuses to exceptions. */
@@ -416,7 +484,26 @@ public final class HttpTransport {
         if (status == 204 || body == null || isBlank(body)) {
             return null;
         }
-        return Json.parse(body, pathOrUrl);
+        return Json.parse(body, describe(pathOrUrl, request));
+    }
+
+    /**
+     * The address of a request for an error message: the name of the route when there is one, else the
+     * address without its query, its fragment and any user information.
+     */
+    private static String describe(String pathOrUrl, ApiRequest request) {
+        if (request != null && request.labelValue() != null) {
+            return request.labelValue();
+        }
+        String shown = pathOrUrl.split("[?#]", 2)[0];
+        int scheme = shown.indexOf("://");
+        if (shown.startsWith("/") || scheme < 0) {
+            return shown;
+        }
+        int path = shown.indexOf('/', scheme + 3);
+        String authority = path < 0 ? shown.substring(scheme + 3) : shown.substring(scheme + 3, path);
+        return shown.substring(0, scheme + 3) + authority.substring(authority.lastIndexOf('@') + 1)
+            + (path < 0 ? "" : shown.substring(path));
     }
 
     /**
@@ -547,13 +634,16 @@ public final class HttpTransport {
         try {
             builder = HttpRequest.newBuilder(URI.create(target));
         } catch (IllegalArgumentException e) {
-            throw new LumoAuthValidationException("could not build the request for " + target + ": " + e.getMessage(), e);
+            // No cause: its message repeats the whole address, with the query.
+            throw new LumoAuthValidationException("could not build the request for " + describe(target, req)
+                + ": the address is not a valid URL");
         }
         String verb = method.toUpperCase(Locale.ROOT);
+        Duration limit = req.timeoutOverride() != null ? req.timeoutOverride() : timeout;
         builder.method(verb, publisher)
-            .timeout(req.timeoutOverride() != null ? req.timeoutOverride() : timeout)
-            .header("Accept", "application/json")
-            .header("User-Agent", userAgent);
+            .timeout(limit)
+            .header("Accept", "application/json");
+        setHeader(builder, "User-Agent", userAgent);
         if (contentType != null) {
             builder.header("Content-Type", contentType);
         }
@@ -563,6 +653,9 @@ public final class HttpTransport {
             refuseAgentKeyElsewhere(form, attemptHeaders);
         }
         refuseAgentKeyAsToken(form);
+        if (form != null) {
+            Credentials.checkSecret("client_secret", form.get("client_secret"));
+        }
         Map<String, String> merged = new LinkedHashMap<>(own ? headers : Map.of());
         if (req.isNoCredentials()) {
             merged.keySet().removeIf(HttpTransport::isCredentialHeader);
@@ -571,13 +664,14 @@ public final class HttpTransport {
         final boolean hasBodyType = contentType != null;
         merged.forEach((k, v) -> {
             if (!hasBodyType || !"Content-Type".equalsIgnoreCase(k)) {
-                builder.setHeader(k, v);
+                setHeader(builder, k, v);
             }
         });
         if (traceparent != null) {
             builder.setHeader(TraceContext.HEADER, traceparent);
         }
-        String boundToken = own ? injectCredentials(builder, merged, req) : null;
+        String injected = own ? injectCredentials(builder, merged, req) : null;
+        String boundToken = injected != null ? injected : req.dpopTokenValue();
         boolean proofSent = false;
         if (dpop != null && (boundToken != null || req.wantsDpopProof())) {
             builder.setHeader("DPoP", dpop.createProof(verb, target, boundToken, nonce));
@@ -591,19 +685,35 @@ public final class HttpTransport {
                 || built.headers().firstValue("Authorization").isPresent()
                 || built.headers().firstValue("X-API-Key").isPresent()
                 || built.headers().firstValue("DPoP").isPresent();
-            HttpClient client = guarded ? noRedirectClient() : httpClient;
-            HttpResponse<byte[]> response = client.send(built, HttpResponse.BodyHandlers.ofByteArray());
-            if (client != httpClient && !req.isExternal() && !proofSent) {
+            HttpClient client = guarded || req.isNoRedirects() ? noRedirectClient() : httpClient;
+            HttpResponse.BodyHandler<byte[]> body = BoundedBody.handler(req.bodyLimit(), limit);
+            HttpResponse<byte[]> response = client.send(built, body);
+            if (client != httpClient && !req.isExternal() && !req.isNoRedirects() && !proofSent) {
                 // The caller's client follows redirects: this request follows the ones that stay on its origin.
-                response = followOnSameOrigin(client, built, response);
+                response = followOnSameOrigin(client, built, response, body);
             }
             return new Attempt(response, proofSent);
         } catch (IOException e) {
-            throw new LumoAuthNetworkException("request to " + target + " failed: " + e.getMessage(), e);
+            throw new LumoAuthNetworkException("request to " + describe(target, req) + " failed: " + e.getMessage(), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new LumoAuthNetworkException("request to " + target + " was interrupted", e);
+            throw new LumoAuthNetworkException("request to " + describe(target, req) + " was interrupted", e);
         }
+    }
+
+    /** Sets a header. The HTTP client's own error repeats the value, so it is replaced by one that does not. */
+    private static void setHeader(HttpRequest.Builder builder, String name, String value) {
+        boolean credential = isCredentialHeader(name);
+        try {
+            if (!credential || Credentials.isClean(value)) {
+                builder.setHeader(name, value);
+                return;
+            }
+        } catch (IllegalArgumentException e) {
+            // reported below, without the value
+        }
+        throw new LumoAuthValidationException("a request header" + (Credentials.isClean(name) ? " (" + name + ")" : "")
+            + " cannot be sent: its name or its value holds a character that is not allowed there, such as a line break");
     }
 
     /**
@@ -656,7 +766,8 @@ public final class HttpTransport {
      * on the origin of the request. The answer of a redirect to another origin is returned as it is,
      * so the credential and the body never reach that origin.
      */
-    private static HttpResponse<byte[]> followOnSameOrigin(HttpClient client, HttpRequest request, HttpResponse<byte[]> first)
+    private static HttpResponse<byte[]> followOnSameOrigin(HttpClient client, HttpRequest request, HttpResponse<byte[]> first,
+                                                           HttpResponse.BodyHandler<byte[]> body)
         throws IOException, InterruptedException {
         HttpRequest current = request;
         HttpResponse<byte[]> response = first;
@@ -680,19 +791,61 @@ public final class HttpTransport {
             current = keepsMethod
                 ? HttpRequest.newBuilder(current, (name, value) -> true).uri(next).build()
                 : HttpRequest.newBuilder(current, (name, value) -> !name.equalsIgnoreCase("Content-Type")).uri(next).GET().build();
-            response = client.send(current, HttpResponse.BodyHandlers.ofByteArray());
+            response = client.send(current, body);
         }
         return response;
     }
 
     /** Is an address on the origin (scheme, host and port) of the configured base URL or custom domain? */
-    private boolean isOwnOrigin(String address) {
+    public boolean isOwnOrigin(String address) {
         String wanted = origin(baseUrl);
         return wanted != null && wanted.equals(origin(address));
     }
 
+    /**
+     * Refuses a full URL of another origin. For a call that sends a token which only LumoAuth may see.
+     *
+     * @throws LumoAuthValidationException the address is a full URL and not on the configured address
+     */
+    public void requireOwnAddress(String pathOrUrl) {
+        if (pathOrUrl != null && pathOrUrl.contains("://") && !pathOrUrl.startsWith("/") && !isOwnOrigin(pathOrUrl)) {
+            throw new LumoAuthValidationException("this call goes only to the configured LumoAuth address. For another API, "
+                + "get a token for that API and send the request yourself");
+        }
+    }
+
+    /**
+     * Refuses an address that must not get a token that the SDK holds: one that is neither LumoAuth's nor on one
+     * of the listed origins. The address often comes from a model or from the result of a tool.
+     *
+     * @throws LumoAuthValidationException the address has another origin, or an entry is not an origin
+     */
+    public void requireTokenDestination(String pathOrUrl, java.util.List<String> allowedOrigins) {
+        java.util.Set<String> listed = new java.util.HashSet<>();
+        for (String entry : allowedOrigins) {
+            String origin = LISTED_ORIGIN.matcher(entry).matches() ? origin(entry) : null;
+            if (origin == null || !origin.startsWith("https://")
+                && !origin.matches("http://(localhost|127\\.0\\.0\\.1|\\[::1]):\\d+")) {
+                throw new LumoAuthValidationException("allowedOrigins must be origins such as https://api.example.com, without "
+                    + "a path (http:// only for localhost, 127.0.0.1 and [::1])");
+            }
+            listed.add(origin);
+        }
+        if (pathOrUrl != null && pathOrUrl.startsWith("/") || isOwnOrigin(pathOrUrl)) {
+            return; // a path is joined to the base URL, or refused, when the request is built
+        }
+        String origin = origin(pathOrUrl);
+        if (origin == null || !listed.contains(origin)) {
+            throw new LumoAuthValidationException("this request has an address outside LumoAuth, so it was not sent: it would "
+                + "carry an access token. List the origin in allowedOrigins when this API may get the token");
+        }
+    }
+
+    /** A scheme, a host and an optional port, and nothing else. */
+    private static final java.util.regex.Pattern LISTED_ORIGIN = java.util.regex.Pattern.compile("https?://[^/?#@\\\\*\\s]+");
+
     /** The origin of an http(s) address in one spelling, or null for an address that has none. */
-    static String origin(String address) {
+    public static String origin(String address) {
         URI uri;
         try {
             uri = new URI(address).parseServerAuthority();
@@ -749,7 +902,7 @@ public final class HttpTransport {
      * so such a request goes through a twin with the same TLS, proxy, timeout and executor settings that
      * follows none. The caller's client and its other requests are not changed.
      */
-    private HttpClient noRedirectClient() {
+    public HttpClient noRedirectClient() {
         if (httpClient.followRedirects() == HttpClient.Redirect.NEVER) {
             return httpClient;
         }

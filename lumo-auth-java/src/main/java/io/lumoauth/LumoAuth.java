@@ -3,6 +3,7 @@ package io.lumoauth;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.internal.ApiRequest;
+import io.lumoauth.internal.Credentials;
 import io.lumoauth.internal.Env;
 import io.lumoauth.internal.HttpTransport;
 import io.lumoauth.internal.Json;
@@ -243,10 +244,15 @@ public final class LumoAuth {
      *
      * <pre>{@code
      * ApiClientConfig cfg = lumo.apiClientConfig();
-     * io.lumoauth.client.ApiClient api = new io.lumoauth.client.ApiClient();
+     * io.lumoauth.client.ApiClient api = new io.lumoauth.client.ApiClient(new OkHttpClient.Builder()
+     *     .followRedirects(false).followSslRedirects(false).build());
      * api.setBasePath(cfg.basePath());
      * cfg.defaultHeaders().forEach(api::addDefaultHeader);
      * }</pre>
+     *
+     * The generated client sends the credential header with every request, also after a redirect.
+     * Turn its redirects off, as above, so that the credential stays at the LumoAuth address.
+     * {@link ApiClientConfig#httpClient()} follows no redirect either.
      *
      * The call resolves the current bearer token, so refresh it per token
      * lifetime when using short-lived agent tokens.
@@ -262,7 +268,7 @@ public final class LumoAuth {
             throw new LumoAuthConfigException(
                 "no credential available for the generated API client - configure apiKey or a tokenProvider");
         }
-        return new ApiClientConfig(http.baseUrl(), Map.copyOf(headers), http.httpClient());
+        return new ApiClientConfig(http.baseUrl(), Map.copyOf(headers), http.noRedirectClient());
     }
 
     /**
@@ -270,7 +276,7 @@ public final class LumoAuth {
      *
      * @param basePath       the server URL, without a trailing slash
      * @param defaultHeaders exactly one credential header: X-API-Key or Authorization
-     * @param httpClient     this client's underlying HTTP client
+     * @param httpClient     an HTTP client with this client's TLS, proxy and timeout settings that follows no redirect
      */
     public record ApiClientConfig(String basePath, Map<String, String> defaultHeaders, HttpClient httpClient) {
         /** The base path and the names of the headers. The header values are the credential and are never printed. */
@@ -330,9 +336,15 @@ public final class LumoAuth {
             return this;
         }
 
-        /** Authenticates with a tenant API key, sent as {@code X-API-Key}. Defaults to {@code $LUMOAUTH_API_KEY}. */
+        /**
+         * Authenticates with a tenant API key, sent as {@code X-API-Key}. Defaults to {@code $LUMOAUTH_API_KEY}.
+         * Null means "no API key". An empty value is an error: it is most often a setting that was not filled in.
+         *
+         * @throws LumoAuthConfigException the value is empty, or it holds a line break or another character
+         *                                 that a key cannot have
+         */
         public Builder apiKey(String value) {
-            this.apiKey = value;
+            this.apiKey = Credentials.optional("apiKey", value);
             return this;
         }
 
@@ -353,7 +365,12 @@ public final class LumoAuth {
             return this;
         }
 
-        /** Authenticates with a fixed bearer token. For tokens that expire, prefer {@link #tokenProvider}. */
+        /**
+         * Authenticates with a fixed bearer token. For tokens that expire, prefer {@link #tokenProvider}.
+         *
+         * @throws LumoAuthConfigException the token is null or empty, or it holds a line break or another
+         *                                 character that a token cannot have
+         */
         public Builder accessToken(String token) {
             return tokenProvider(TokenProvider.fixed(token));
         }
@@ -446,6 +463,7 @@ public final class LumoAuth {
                 throw new LumoAuthConfigException(
                     "a credential is required: pass apiKey (or set LUMOAUTH_API_KEY), accessToken, or tokenProvider");
             }
+            Credentials.checkSecret("clientSecret", clientSecret);
             return new LumoAuth(new HttpTransport(toConfig()), clientId, clientSecret);
         }
     }

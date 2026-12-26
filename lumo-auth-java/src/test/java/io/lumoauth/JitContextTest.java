@@ -96,15 +96,17 @@ class JitContextTest {
 
         JitContext jit = new JitContext(source);
         jit.createTask();
-        HttpResponse<byte[]> response = jit.callWithEscalation("GET", server.url() + "/resource", null);
+        JitContext.RequestOptions allowed = JitContext.RequestOptions.DEFAULTS.allowedDetails(
+            List.of(Map.of("type", "file_access", "actions", List.of("read", "list"))));
+        HttpResponse<byte[]> response = jit.callWithEscalation("GET", server.url() + "/resource", null, allowed);
         assertThat(response.statusCode()).isEqualTo(200);
         FakeServer.Recorded permission = server.requests().stream().filter(r -> r.path().endsWith("/jit/request")).findFirst().orElseThrow();
         assertThat(permission.json()).containsEntry("authorization_details", Map.of("type", "file_access", "actions", List.of("read")))
-            .containsEntry("justification", "Required for user request");
+            .containsEntry("justification", "The API at " + server.url() + " asked for this permission");
 
         // Escalation refused: the original 403 stands.
         server.on("/orgs/acme/api/v1/jit/request", Reply.json(201, Map.of("request_id", "r2", "status", "denied")));
-        assertThat(jit.callWithEscalation("GET", server.url() + "/resource", null).statusCode()).isEqualTo(403);
+        assertThat(jit.callWithEscalation("GET", server.url() + "/resource", null, allowed).statusCode()).isEqualTo(403);
         // Unusable hint: the original 403 stands.
         server.on("/plain403", Reply.json(403, Map.of()).header("Insufficient-Authorization-Details", "%%%"));
         assertThat(jit.callWithEscalation("GET", server.url() + "/plain403", null).statusCode()).isEqualTo(403);

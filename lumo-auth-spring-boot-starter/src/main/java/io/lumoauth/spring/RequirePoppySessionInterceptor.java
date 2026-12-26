@@ -8,6 +8,7 @@ import io.lumoauth.resources.PoppyResource;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -100,11 +101,25 @@ public class RequirePoppySessionInterceptor implements HandlerInterceptor {
         return true;
     }
 
-    /** The annotation of a handler: on the method first, then on the controller class. */
+    /**
+     * The annotation of a handler: on the method first, then on the controller class. A controller behind an
+     * interface proxy is read through the class that it proxies.
+     */
     static RequirePoppySession find(HandlerMethod method) {
         RequirePoppySession onMethod = method.getMethodAnnotation(RequirePoppySession.class);
         if (onMethod != null) {
             return onMethod;
+        }
+        if (!(method.getBean() instanceof String)) {
+            Class<?> type = AopUtils.getTargetClass(method.getBean());
+            RequirePoppySession onTarget = AnnotatedElementUtils.findMergedAnnotation(
+                AopUtils.getMostSpecificMethod(method.getMethod(), type), RequirePoppySession.class);
+            if (onTarget == null) {
+                onTarget = AnnotatedElementUtils.findMergedAnnotation(type, RequirePoppySession.class);
+            }
+            if (onTarget != null) {
+                return onTarget;
+            }
         }
         return AnnotatedElementUtils.findMergedAnnotation(method.getBeanType(), RequirePoppySession.class);
     }

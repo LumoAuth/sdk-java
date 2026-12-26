@@ -2,6 +2,7 @@ package io.lumoauth.model;
 
 import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthValidationException;
+import io.lumoauth.internal.Credentials;
 import io.lumoauth.jose.ClientAssertionSigner;
 import io.lumoauth.jose.Jws;
 import io.lumoauth.jose.SigningKey;
@@ -79,7 +80,7 @@ public final class ClientAuthentication {
         }
         this.method = method;
         this.clientId = clientId;
-        this.clientSecret = clientSecret;
+        this.clientSecret = Credentials.checkSecret("clientSecret", clientSecret);
         this.assertion = assertion;
         this.signer = signer;
         this.instanceKey = instanceKey;

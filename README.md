@@ -350,13 +350,13 @@ LumoAuth lumo = LumoAuth.builder()
 | `customDomain(domain)` | The organization's [custom domain](#use-a-custom-domain), such as `auth.acme.com`. It wins over `baseUrl`. | `LUMOAUTH_CUSTOM_DOMAIN` |
 | `apiKey(key)` | An organization API key, sent as `X-API-Key` | `LUMOAUTH_API_KEY` |
 | `accessToken(token)` | A fixed bearer token, for example a user's token inside one request | none |
-| `tokenProvider(() -> …)` | A function that returns a bearer token for each request. A returned token wins over the API key. | none |
+| `tokenProvider(() -> …)` | A function that returns a bearer token for each request. A returned token wins over the API key. Return `null` when there is no user token, and the client uses its API key. An empty or blank token throws `LumoAuthConfigException` before the request. | none |
 | `clientId(id)`, `clientSecret(secret)` | The client ID and client secret of a confidential application. Only the [`lumo.poppy()`](#verify-requests-from-personal-agents) calls use them. | `LUMOAUTH_CLIENT_ID`, `LUMOAUTH_CLIENT_SECRET` |
 | `timeout(duration)` | The timeout for each request | 30 seconds |
 | `httpClient(client)` | Your own `java.net.http.HttpClient`, for proxies, custom TLS or instrumentation | a new client |
 | `header(name, value)` | A header that is added to every request | none |
 | `userAgent(value)` | The `User-Agent` header | `lumoauth-java/` followed by the SDK's version |
-| `skipCertValidation(true)` | Trust any TLS certificate. Use it for local development only. | `false` |
+| `skipCertValidation(true)` | Trust any TLS certificate, for this client's connections only. Use it for local development only. | `false` |
 | `withoutCredential()` | Build a client without a credential, for calls that need none | a credential is required |
 
 A client needs an API key, a bearer token or a client ID with its client secret. A client that has only the client ID and secret can make the `lumo.poppy()` calls and the calls that need no credential.
@@ -756,7 +756,7 @@ AccessTokenClaims claims = verifier.verifyRequest(request.getMethod(), publicUrl
 claims.subject(); claims.scopes(); claims.agent(); claims.act(); claims.callerAgent();
 ```
 
-The verifier checks the `at+jwt` type, an asymmetric `alg` and its `kid`, the signature against the organization's keys (from discovery, cached for an hour; an unknown `kid` causes one refetch at most every 30 seconds), the issuer, `exp` and `nbf` with 60 seconds of skew, that `aud` contains your API, and that `token_use` is not `test`. A token with `cnf.jkt` must come with the `DPoP` scheme and a proof of that key for this method and URL; each proof is accepted once. A proof is accepted when its `iat` is at most 60 seconds old and at most 60 seconds ahead, and when its `jti` has 16 to 512 characters. `dpopProofMaxAge(Duration)` allows an older proof, up to 300 seconds; a longer time throws `LumoAuthConfigException` when the verifier is built. The verifier remembers each `jti` for the whole time in which the proof would be accepted, for each key. `requireDpop(true)` refuses tokens that are not bound. A refusal throws `TokenVerificationException` with the code `invalid_token` or `invalid_dpop_proof` (401), or `jwks_fetch_failed` (503) when the keys cannot be read. Pass the public URL of the request, the one that the client used, also behind a proxy. Keep one verifier per API: it holds the key cache and the proof cache. Several replicas need a shared `DpopReplayCache`.
+The verifier checks the `at+jwt` type, an asymmetric `alg` and its `kid`, the signature against the organization's keys (from discovery, cached for 10 minutes; an unknown `kid` causes one refetch at most every 30 seconds), the issuer, `exp` and `nbf` with 60 seconds of skew, that `aud` contains your API, and that `token_use` is not `test`. A token with `cnf.jkt` must come with the `DPoP` scheme and a proof of that key for this method and URL; each proof is accepted once. A token whose `cnf` claim has no `jkt` is refused, because the verifier cannot check that binding. An RSA key must have 2048 to 8192 bits. A proof is accepted when its `iat` is at most 60 seconds old and at most 60 seconds ahead, and when its `jti` has 16 to 512 characters. `dpopProofMaxAge(Duration)` allows an older proof, up to 300 seconds; a longer time throws `LumoAuthConfigException` when the verifier is built. The verifier remembers each `jti` for the whole time in which the proof would be accepted, for each key. `requireDpop(true)` refuses tokens that are not bound. A refusal throws `TokenVerificationException` with the code `invalid_token` or `invalid_dpop_proof` (401), or `jwks_fetch_failed` (503) when the keys cannot be read. When a refresh fails, the verifier uses the keys that it has until one hour after the last successful fetch. A failed fetch is not repeated for 30 seconds. Pass the public URL of the request, the one that the client used, also behind a proxy. Keep one verifier per API: it holds the key cache and the proof cache. Several replicas need a shared `DpopReplayCache`.
 
 ### Spring Boot starter
 
@@ -928,7 +928,7 @@ SecurityFilterChain api(HttpSecurity http, LumoAuthAccessTokens tokens) throws E
 
 A chain that keeps Spring Security's `oauth2ResourceServer(o -> o.opaqueToken(Customizer.withDefaults()))` also works: the starter's `OpaqueTokenIntrospector` verifies the token by the same rules. Spring Security's filter passes no DPoP proof, so that chain refuses DPoP-bound tokens. Use `tokens.configure(http)` to accept them.
 
-**DPoP.** A token with `cnf.jkt` is bound to a key. The starter then requires `Authorization: DPoP <token>` and a `DPoP` header with a proof for the method and the URL of the request. The proof must be at most 60 seconds old and at most 60 seconds ahead, and its `jti` must have 16 to 512 characters. The starter keeps each proof's `jti` in memory for 120 seconds, so a proof works once in one process. Behind a proxy, set `lumoauth.security.public-origin` to the address that clients call. The starter then builds the URL from that address and the request path, and it does not read the `Host` header for it. `lumoauth.security.require-dpop=true` refuses every token that is not bound.
+**DPoP.** A token with `cnf.jkt` is bound to a key. A token with any other `cnf` claim gets 401. The starter then requires `Authorization: DPoP <token>` and a `DPoP` header with a proof for the method and the URL of the request. The proof must be at most 60 seconds old and at most 60 seconds ahead, and its `jti` must have 16 to 512 characters. The starter keeps each proof's `jti` in memory for 120 seconds, so a proof works once in one process. Behind a proxy, set `lumoauth.security.public-origin` to the address that clients call. The starter then builds the URL from that address and the request path, and it does not read the `Host` header for it. `lumoauth.security.require-dpop=true` refuses every token that is not bound.
 
 #### Sign users in with LumoAuth
 
@@ -1360,7 +1360,18 @@ try (JitContext jit = new JitContext(agent)) {
 
 The request is a set of RFC 9396 authorization details. A person must approve a high-risk request before LumoAuth grants it. By default `requestPermission` polls every 5 seconds for up to 5 minutes. `RequestOptions.noWait()` returns at once, and `polling(WaitOptions)` changes the timing.
 
-`callWithEscalation(method, url, body)` makes the call first. If the resource answers 403 with an `Insufficient-Authorization-Details` challenge, it requests those permissions, waits for the decision and retries once.
+`callWithEscalation(method, url, body)` makes the call first. If the resource answers 403 with an `Insufficient-Authorization-Details` challenge, it can request those permissions, wait for the decision and retry once. The called API writes that challenge, so you say what it may ask for. Without a limit, a challenge throws `LumoAuthPermissionDeniedException` and nothing is requested.
+
+```java
+jit.callWithEscalation("POST", "https://files.acme.com/reports", report,
+    JitContext.RequestOptions.justification("Store the Q4 report")
+        .allowedOrigins("https://files.acme.com")   // may get the agent's token
+        .allowedDetails(List.of(Map.of("type", "file_access", "actions", List.of("read", "write")))));
+```
+
+The first request carries the agent's token. It goes to LumoAuth, and to the origins in `allowedOrigins`. A URL with another origin throws `LumoAuthValidationException`, and nothing is sent. An entry is an exact origin without a path, with `https`, or `http` for a loopback host. Write the origins in your code. Never build one from the URL of the call, because that URL can come from a model or from the result of a tool.
+
+The request must be no broader than one entry of `allowedDetails`. It has the same `type`, only actions and locations that the entry names, and the same value for every other member. A request that leaves out a member of the entry, or adds one, is refused. `allowDetails((details, origin) -> …)` is a check of your own: return true to request the permission. With both, both must allow it. The URL must use `https`, or `http` for a loopback host, and the call follows no redirect.
 
 An agent that splits its work opens a sub-task: `jit.createSubTask(parentTaskId, CreateTaskRequest.named("Summarize"))`, or `CreateTaskRequest.named(...).parentTaskId(id)` with `jit().createTask`. LumoAuth records the link between the two tasks, and `JitTask.parentTaskId()` returns it.
 
@@ -1416,7 +1427,7 @@ chain.revoke("session-1");
 
 `consentUrl` asks for `openid`, your scopes and `offline_access` (`withoutOfflineAccess()` leaves it out), with PKCE (S256) and a random `state`. `handleConsentCallback` checks the `state`, and the application redeems the code with the PKCE verifier. With the refresh token from `offline_access`, the application renews the person's token when it expires, and `revoke` revokes it at LumoAuth as the application. That ends the whole grant, including every delegated token that the agent got from it. Without an application, or for a token that you registered with `setUserToken`, `revoke` only forgets the local state: the tokens stay valid until they expire. `revokesAtServer(sessionId)` says which. The constructor `DelegationChain(agent, redirectUri)` is deprecated: it built the address with the agent's client ID, which LumoAuth refuses, so its `consentUrl` now throws `LumoAuthConfigException`.
 
-The token that `exchange` and `request` use is bound to the agent. For a token that another API accepts, bind it to that API's https URL (RFC 8707 `resource`, which becomes the token's `aud`). The chain does not keep such a token for the session:
+The token that `exchange` and `request` use is bound to the agent. `request` sends it only to LumoAuth's address, and an address on another origin throws `LumoAuthValidationException`. For a token that another API accepts, bind it to that API's https URL (RFC 8707 `resource`, which becomes the token's `aud`). The chain does not keep such a token for the session:
 
 ```java
 String forOrders = chain.exchangeForResource("session-1", "https://orders.example.com", "orders:read");
@@ -1887,7 +1898,7 @@ LumoAuth limits an agent token's lifetime to between 60 seconds and 24 hours. So
 
 ### Verify AAuth tokens on a resource server
 
-An API or MCP server that accepts agent tokens verifies them locally. `JwksCache` fetches the issuer's keys once and fetches them again when the keys rotate. By default it keeps them for one hour.
+An API or MCP server that accepts agent tokens verifies them locally. `JwksCache` fetches the issuer's keys once and fetches them again when the keys rotate. It keeps them for 10 minutes at most. When a refresh fails, it uses the keys that it has until one hour after the last successful fetch.
 
 ```java
 JwksCache keys = new JwksCache("https://app.lumoauth.dev/orgs/acme-corp/api/v1");   // the AAuth issuer
@@ -1913,6 +1924,8 @@ ResponseEntity<?> create(HttpServletRequest request, @RequestBody byte[] body) {
 }
 ```
 
+`verifyProofOfPossession` accepts a signature once, for 300 seconds after it was made. The signature must cover the method, the host, the path, the query when there is one, and the `Signature-Key`, `Content-Digest`, `Content-Type` and `Authorization` headers. The used signatures are kept in the memory of one process. For several replicas, pass a shared cache: `claims.verifyProofOfPossession(request, Duration.ofSeconds(300), replayCache)`.
+
 ### Call any endpoint
 
 The namespaces cover the common calls. For any other endpoint, use the request methods. They use the same credentials, base URL and error mapping.
@@ -1926,7 +1939,9 @@ MyType typed           = lumo.request("GET", lumo.orgPath("/something"), null, M
 
 An address is a path that starts with one `/` or a full `http(s)` URL. Any other value throws `LumoAuthValidationException` before a request: a path that starts with `//`, a value with a backslash in the path start or the host, and a value with a control character. The client sends its credential and its own headers only to the origin of its base URL or custom domain. A request to another origin goes out without them. A request that holds a credential or a body follows a redirect only on the same origin, also with an HTTP client of yours that follows redirects.
 
-`orgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. `apiClientConfig()` returns the base path, headers and HTTP client for the generated REST client (`io.lumoauth.client`). The generated Java client is `io.lumoauth:lumoauth-api-client` on Maven Central.
+An ID in a path cannot be `.` or `..`. An API key or a token with a line break, another control character or a character outside ASCII throws `LumoAuthConfigException`, and the message does not show it. The timeout covers the whole answer. An answer over 32 MiB is refused, and so is a key set or a metadata document over 1 MiB.
+
+`orgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. `apiClientConfig()` returns the base path, headers and HTTP client for the generated REST client (`io.lumoauth.client`). The generated Java client is `io.lumoauth:lumoauth-api-client` on Maven Central. The HTTP client in `apiClientConfig()` follows no redirect. The generated client uses OkHttp, which follows redirects by default, so turn that off: `new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()`.
 
 ## Errors
 

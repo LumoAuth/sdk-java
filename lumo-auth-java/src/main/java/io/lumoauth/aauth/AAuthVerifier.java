@@ -125,7 +125,7 @@ public final class AAuthVerifier {
     public static Jwks fetchIssuerJwks(String issuer, HttpClient httpClient) {
         HttpTransport transport = new HttpTransport(new HttpTransport.Config(
             issuer, null, null, null, null, httpClient, false, null, null));
-        Jwks jwks = transport.send("GET", "/aauth/jwks.json", ApiRequest.empty().noAuth(), Jwks.class);
+        Jwks jwks = transport.send("GET", "/aauth/jwks.json", ApiRequest.empty().noAuth().metadata(), Jwks.class);
         if (jwks == null || jwks.keys().isEmpty()) {
             throw new LumoAuthValidationException("the issuer JWKS contains no keys");
         }
@@ -139,7 +139,7 @@ public final class AAuthVerifier {
      */
     static String discoverIssuer(HttpTransport transport) {
         AAuthIssuerMetadata metadata = transport.call(Routes.AAUTH_ISSUER_METADATA, null,
-            ApiRequest.empty().noAuth(), AAuthIssuerMetadata.class);
+            ApiRequest.empty().noAuth().metadata(), AAuthIssuerMetadata.class);
         if (metadata == null || metadata.issuer() == null || metadata.issuer().isBlank()) {
             throw new LumoAuthValidationException("the AAuth issuer metadata document names no issuer");
         }

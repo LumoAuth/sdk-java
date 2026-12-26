@@ -65,6 +65,15 @@ public final class DpopProofVerifier {
      */
     public static VerifiedProof verify(String proof, String method, String url, String accessToken, String nonce,
                                        DpopReplayCache replay, Clock clock, long maxAgeSeconds) {
+        return verify(proof, method, url, accessToken, nonce, replay, clock, maxAgeSeconds, null);
+    }
+
+    /**
+     * {@code boundTo} is the {@code cnf.jkt} of the access token, or null when nothing is known yet. A proof of
+     * another key is refused before its signature is checked and before its {@code jti} is recorded.
+     */
+    static VerifiedProof verify(String proof, String method, String url, String accessToken, String nonce,
+                                DpopReplayCache replay, Clock clock, long maxAgeSeconds, String boundTo) {
         if (maxAgeSeconds <= 0 || maxAgeSeconds > IAT_PAST_SECONDS_LIMIT) {
             throw new io.lumoauth.errors.LumoAuthConfigException(
                 "the maximum age of a DPoP proof must be between 1 and " + IAT_PAST_SECONDS_LIMIT + " seconds");
@@ -92,6 +101,10 @@ public final class DpopProofVerifier {
         Jwk jwk = Json.convert(Json.mapper().valueToTree(jwkMap), Jwk.class, "DPoP jwk");
         if (!Jws.keyFits(alg, jwk)) {
             throw new TokenVerificationException(code, "the DPoP proof jwk does not fit " + alg);
+        }
+        String thumbprint = jwk.thumbprint();
+        if (boundTo != null && !thumbprint.equals(boundTo)) {
+            throw new TokenVerificationException(code, "the DPoP key does not match the token's binding");
         }
         PublicKey key;
         try {
@@ -128,7 +141,6 @@ public final class DpopProofVerifier {
                 throw new TokenVerificationException(code, "the DPoP proof ath does not match the access token");
             }
         }
-        String thumbprint = jwk.thumbprint();
         if (!replay.add(thumbprint + ":" + jti, maxAgeSeconds + IAT_FUTURE_SECONDS)) {
             throw new TokenVerificationException(code, "the DPoP proof jti was used before");
         }

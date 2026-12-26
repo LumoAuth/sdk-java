@@ -195,7 +195,8 @@ class RequestAddressTest {
 
         // The JIT helper never sends the key to a resource server.
         JitContext jit = new JitContext(agent);
-        assertThatThrownBy(() -> jit.callWithEscalation("GET", other.url() + "/files/1", null, null))
+        assertThatThrownBy(() -> jit.callWithEscalation("GET", other.url() + "/files/1", null,
+            JitContext.RequestOptions.DEFAULTS.allowedOrigins(other.url())))
             .isInstanceOf(LumoAuthConfigException.class).hasMessageNotContaining(KEY);
         assertThat(other.requests()).isEmpty();
     }

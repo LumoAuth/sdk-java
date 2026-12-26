@@ -53,13 +53,13 @@ class HttpTransportTest {
     }
 
     @Test
-    void tokenProviderIsCalledPerRequestAndEmptyFallsBackToApiKey() {
+    void tokenProviderIsCalledPerRequestAndNullFallsBackToApiKey() {
         server.on("/api/v1/authz/check", Reply.json(Map.of("allowed", true)));
         String[] token = {"first"};
         LumoAuth lumo = client(LumoAuth.builder().apiKey("k").tokenProvider(() -> token[0]));
         lumo.permissions().check("p");
         assertThat(server.last().header("Authorization")).isEqualTo("Bearer first");
-        token[0] = "";
+        token[0] = null;
         lumo.permissions().check("p");
         assertThat(server.last().header("Authorization")).isNull();
         assertThat(server.last().header("X-API-Key")).isEqualTo("k");

@@ -4,10 +4,11 @@ import io.lumoauth.Routes;
 import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.internal.ApiRequest;
 import io.lumoauth.internal.HttpTransport;
+import io.lumoauth.internal.KeySetCache;
 
 import java.net.http.HttpClient;
+import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 
 /**
  * Caches an issuer's JWKS for a TTL, so a busy resource server verifies
@@ -22,6 +23,10 @@ import java.time.Instant;
  * <p>The AAuth issuer has the platform form on every host. A cache for a custom domain reads the
  * issuer from the organization's AAuth issuer metadata document, once, and fetches the keys from
  * the custom domain. It never takes the domain itself as the issuer.
+ *
+ * <p>Keys are kept for the TTL, at most ten minutes. When the issuer cannot be reached, the known keys
+ * stay in use until one hour after the last successful fetch. A failed fetch is not repeated for 30
+ * seconds, and concurrent callers share one fetch.
  */
 public final class JwksCache {
 
@@ -29,26 +34,24 @@ public final class JwksCache {
     private final String configuredIssuer;
     /** Set for a cache that was given a custom domain: every fetch goes to that domain. */
     private final HttpTransport domain;
-    private final Duration ttl;
     private final HttpClient httpClient;
+    private final KeySetCache cache;
     private volatile String discoveredIssuer;
-    private Jwks keys;
-    private Instant expiresAt = Instant.EPOCH;
 
-    /** A cache for one issuer; a null or non-positive TTL means one hour. */
+    /** A cache for one issuer; a null, a non-positive or a longer TTL means ten minutes. */
     public JwksCache(String issuer, Duration ttl, HttpClient httpClient) {
-        this(issuer, null, ttl, httpClient);
+        this(issuer, null, ttl, httpClient, null);
     }
 
     public JwksCache(String issuer) {
         this(issuer, null, null);
     }
 
-    private JwksCache(String issuer, HttpTransport domain, Duration ttl, HttpClient httpClient) {
+    JwksCache(String issuer, HttpTransport domain, Duration ttl, HttpClient httpClient, Clock clock) {
         this.configuredIssuer = issuer;
         this.domain = domain;
-        this.ttl = ttl == null || ttl.isZero() || ttl.isNegative() ? Duration.ofHours(1) : ttl;
         this.httpClient = httpClient;
+        this.cache = new KeySetCache(this::fetch, ttl, clock);
     }
 
     /**
@@ -69,7 +72,7 @@ public final class JwksCache {
         }
         HttpTransport transport = new HttpTransport(new HttpTransport.Config(
             null, null, null, null, null, httpClient, false, null, null, customDomain));
-        return new JwksCache(null, transport, ttl, httpClient);
+        return new JwksCache(null, transport, ttl, httpClient, null);
     }
 
     /**
@@ -90,31 +93,27 @@ public final class JwksCache {
 
     /** The cached key set, fetched when absent or stale. */
     public Jwks get() {
-        synchronized (this) {
-            if (keys != null && Instant.now().isBefore(expiresAt)) {
-                return keys;
-            }
-        }
-        Jwks fresh = domain != null ? fetchFromDomain() : AAuthVerifier.fetchIssuerJwks(configuredIssuer, httpClient);
-        synchronized (this) {
-            keys = fresh;
-            expiresAt = Instant.now().plus(ttl);
-        }
-        return fresh;
+        return cache.get();
+    }
+
+    private Jwks fetch() {
+        return domain != null ? fetchFromDomain() : AAuthVerifier.fetchIssuerJwks(configuredIssuer, httpClient);
     }
 
     private Jwks fetchFromDomain() {
-        Jwks jwks = domain.call(Routes.AAUTH_JWKS, null, ApiRequest.empty().noAuth(), Jwks.class);
+        Jwks jwks = domain.call(Routes.AAUTH_JWKS, null, ApiRequest.empty().noAuth().metadata(), Jwks.class);
         if (jwks == null || jwks.keys().isEmpty()) {
             throw new LumoAuthValidationException("the issuer JWKS contains no keys");
         }
         return jwks;
     }
 
-    /** Drops the cached keys, forcing the next {@link #get} to refetch. Call it when verification fails on an unknown kid. */
-    public synchronized void invalidate() {
-        keys = null;
-        expiresAt = Instant.EPOCH;
+    /**
+     * Makes the next {@link #get} fetch the keys again. Call it when verification fails on an unknown kid. It
+     * causes at most one fetch every 30 seconds, and the known keys stay in use when that fetch fails.
+     */
+    public void invalidate() {
+        cache.invalidate();
     }
 
     /** Verify options for this issuer that use the cached keys. */

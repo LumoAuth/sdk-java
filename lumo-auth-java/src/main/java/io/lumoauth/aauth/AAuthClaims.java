@@ -1,9 +1,14 @@
 package io.lumoauth.aauth;
 
+import io.lumoauth.errors.LumoAuthConfigException;
 import io.lumoauth.errors.LumoAuthValidationException;
 import io.lumoauth.model.Models;
+import io.lumoauth.verify.DpopReplayCache;
+import io.lumoauth.verify.InMemoryDpopReplayCache;
 
 import java.security.PublicKey;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,15 +49,50 @@ public record AAuthClaims(String issuer, String audience, long expires, long iss
         return Optional.ofNullable(raw.get(name));
     }
 
+    /** How old a signature may be, unless the caller sets less, and the most that a caller may set: LumoAuth's own value. */
+    public static final Duration SIGNATURE_MAX_AGE = Duration.ofSeconds(300);
+    /** How far {@code created} may lie in the future: the clocks of two machines differ. */
+    private static final long CREATED_FUTURE_SECONDS = 30;
+    private static final int NONCE_MIN_LENGTH = 16;
+    private static final int NONCE_MAX_LENGTH = 512;
+
+    /** The signatures that this process accepted, for a caller without a replay cache of its own. */
+    private static final DpopReplayCache SEEN = new InMemoryDpopReplayCache();
+
     /**
      * Checks that an incoming request was signed by the key the token is bound
      * to ({@code cnf.jwk}): the second half of AAuth verification.
      * {@code request.body()} must be the exact bytes received, since Content-Digest
      * is computed over them.
      *
-     * @throws LumoAuthValidationException when the signature is missing, malformed, or does not verify
+     * <p>The signature must cover the method, the authority, the path, the query when there is one, and the
+     * {@code Signature-Key}, {@code Content-Digest}, {@code Content-Type} and {@code Authorization} headers,
+     * as {@link AAuthSigner#signRequest} does. It may be at most 300 seconds old, and each signature is
+     * accepted once in this process. Call the method once per request.
+     *
+     * @throws LumoAuthValidationException when the signature is missing, malformed, too old, used before or
+     *                                     incomplete, or does not verify
      */
     public void verifyProofOfPossession(IncomingRequest request) {
+        verifyProofOfPossession(request, SIGNATURE_MAX_AGE, SEEN);
+    }
+
+    /**
+     * {@link #verifyProofOfPossession(IncomingRequest)} with a shorter maximum age and a replay cache of your
+     * own. Several replicas of an API need a shared cache, so that a signature is accepted once by all of them.
+     *
+     * @param maxAge 1 to 300 seconds
+     * @param replay remembers each accepted signature for as long as it could be sent again
+     */
+    public void verifyProofOfPossession(IncomingRequest request, Duration maxAge, DpopReplayCache replay) {
+        verifyProofOfPossession(request, maxAge, replay, Clock.systemUTC());
+    }
+
+    void verifyProofOfPossession(IncomingRequest request, Duration maxAge, DpopReplayCache replay, Clock clock) {
+        if (maxAge == null || maxAge.toSeconds() < 1 || maxAge.compareTo(SIGNATURE_MAX_AGE) > 0 || replay == null) {
+            throw new LumoAuthConfigException("a proof of possession needs a maximum age of 1 to "
+                + SIGNATURE_MAX_AGE.toSeconds() + " seconds and a replay cache");
+        }
         if (confirmation == null || confirmation.kty() == null) {
             throw new LumoAuthValidationException("the token has no cnf.jwk claim to verify against");
         }
@@ -67,12 +107,32 @@ public record AAuthClaims(String issuer, String audience, long expires, long iss
         // Content-Digest must match the body actually received, or an attacker
         // could replay a signature over different content.
         String digest = request.header("Content-Digest");
-        if (!isBlank(digest) && !digest.equals(AAuthSigner.contentDigestSha256(request.body()))) {
+        if (isBlank(digest)) {
+            throw new LumoAuthValidationException("the request has no Content-Digest");
+        }
+        if (!digest.equals(AAuthSigner.contentDigestSha256(request.body()))) {
             throw new LumoAuthValidationException("Content-Digest does not match the request body");
         }
 
         String path = request.uri().getRawPath() == null || request.uri().getRawPath().isEmpty() ? "/" : request.uri().getRawPath();
         String query = request.uri().getRawQuery() == null || request.uri().getRawQuery().isEmpty() ? "" : "?" + request.uri().getRawQuery();
+        List<String> needed = new ArrayList<>(AAuthSigner.COVERED_COMPONENTS);
+        if (!query.isEmpty()) {
+            needed.add("@query");
+        }
+        for (String component : needed) {
+            if (!parsed.components().contains(component)) {
+                throw new LumoAuthValidationException("the signature does not cover " + component);
+            }
+        }
+        if (parsed.nonce().length() < NONCE_MIN_LENGTH || parsed.nonce().length() > NONCE_MAX_LENGTH) {
+            throw new LumoAuthValidationException("malformed Signature-Input: the nonce must have " + NONCE_MIN_LENGTH + " to "
+                + NONCE_MAX_LENGTH + " characters");
+        }
+        long now = clock.instant().getEpochSecond();
+        if (parsed.created() < now - maxAge.toSeconds() || parsed.created() > now + CREATED_FUTURE_SECONDS) {
+            throw new LumoAuthValidationException("the signature is too old, or its created time is in the future");
+        }
         Map<String, String> values = new LinkedHashMap<>();
         values.put("@method", request.method().toUpperCase(java.util.Locale.ROOT));
         values.put("@authority", request.authority());
@@ -87,6 +147,10 @@ public record AAuthClaims(String issuer, String audience, long expires, long iss
         String base = AAuthSigner.buildSignatureBase(parsed.components(), values, parsed.created(), parsed.nonce());
         if (!AAuthSigner.verifySignatureBase(base, signature, key)) {
             throw new LumoAuthValidationException("proof-of-possession signature verification failed");
+        }
+        // Recorded last, so that only a request of the key's holder takes a place in the cache.
+        if (!replay.add("aauth:" + confirmation.thumbprint() + ":" + parsed.nonce(), maxAge.toSeconds() + CREATED_FUTURE_SECONDS)) {
+            throw new LumoAuthValidationException("the signature was used before");
         }
     }
 
@@ -117,7 +181,7 @@ public record AAuthClaims(String issuer, String audience, long expires, long iss
             String name = trimmed.substring(0, eq);
             String value = trimmed.substring(eq + 1).replace("\"", "");
             if ("created".equals(name)) {
-                if (!value.matches("\\d+")) {
+                if (!value.matches("\\d{1,12}")) {
                     throw new LumoAuthValidationException("malformed Signature-Input: non-numeric created");
                 }
                 created = Long.parseLong(value);

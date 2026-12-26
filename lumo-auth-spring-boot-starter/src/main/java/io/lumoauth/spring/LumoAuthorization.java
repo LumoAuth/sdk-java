@@ -139,7 +139,7 @@ public class LumoAuthorization {
         if (token.isEmpty()) {
             sessionToken = true;
             try {
-                token = userTokens.resolve(authentication);
+                token = userTokens.resolve(authentication).filter(value -> !value.isBlank());
             } catch (LumoAuthNoDecisionException | AuthenticationException e) {
                 // The renewal of the session's token gave no decision, or the session's tokens are refused.
                 throw e;
@@ -264,6 +264,10 @@ public class LumoAuthorization {
         if (authentication == null || !authentication.isAuthenticated() || authentication instanceof AnonymousAuthenticationToken) {
             throw new AuthenticationCredentialsNotFoundException("no authenticated principal for the LumoAuth check");
         }
+        if (authentication.getName() == null || authentication.getName().isBlank()) {
+            // Without a name there is no subject, and a check must never become one of the application's API key.
+            throw new AuthenticationCredentialsNotFoundException("the authenticated principal has no name for the LumoAuth check");
+        }
         return authentication;
     }
 
@@ -328,7 +332,7 @@ public class LumoAuthorization {
             String issuer = lumoIssuer();
             boolean namesLumoAuth = issuer != null
                 && (issuer.equals(aud) || aud instanceof Collection<?> list && list.contains(issuer));
-            boolean bound = claims.get("cnf") instanceof Map<?, ?> cnf && cnf.get("jkt") != null;
+            boolean bound = claims.get("cnf") != null;
             if (!namesLumoAuth || bound) {
                 return Optional.empty();
             }

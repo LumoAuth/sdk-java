@@ -305,24 +305,24 @@ public final class AAuthClient {
 
     /** The organization's AAuth issuer metadata. */
     public AAuthIssuerMetadata discoverIssuer() {
-        return http.call(Routes.AAUTH_ISSUER_METADATA, null, ApiRequest.empty().noAuth(), AAuthIssuerMetadata.class);
+        return http.call(Routes.AAUTH_ISSUER_METADATA, null, ApiRequest.empty().noAuth().metadata(), AAuthIssuerMetadata.class);
     }
 
     /** Metadata for the organization's active agents (the endpoint returns one object or an array). */
     public List<AAuthAgentMetadata> discoverAgents() {
-        return oneOrMany(http.callNode(Routes.AAUTH_AGENT_METADATA, null, ApiRequest.empty().noAuth()),
+        return oneOrMany(http.callNode(Routes.AAUTH_AGENT_METADATA, null, ApiRequest.empty().noAuth().metadata()),
             AAuthAgentMetadata.class, "aauth.agentMetadata");
     }
 
     /** A resource server's AAuth metadata from {@code {resourceUrl}/.well-known/aauth-resource}. */
     public List<AAuthResourceMetadata> discoverResource(String resourceUrl) {
         String target = resourceUrl.replaceAll("/+$", "") + "/.well-known/aauth-resource";
-        return oneOrMany(http.sendNode("GET", target, ApiRequest.empty().noAuth()), AAuthResourceMetadata.class, target);
+        return oneOrMany(http.sendNode("GET", target, ApiRequest.empty().noAuth().metadata()), AAuthResourceMetadata.class, target);
     }
 
     /** The organization's AAuth signing keys: the keys that verify issued auth tokens. */
     public Jwks jwks() {
-        return http.call(Routes.AAUTH_JWKS, null, ApiRequest.empty().noAuth(), Jwks.class);
+        return http.call(Routes.AAUTH_JWKS, null, ApiRequest.empty().noAuth().metadata(), Jwks.class);
     }
 
     // ── Internal ──────────────────────────────────────────────────────

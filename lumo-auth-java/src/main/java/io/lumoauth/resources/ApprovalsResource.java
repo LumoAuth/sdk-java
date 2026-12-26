@@ -95,8 +95,7 @@ public final class ApprovalsResource {
         if (approvalToken == null || approvalToken.isBlank()) {
             throw new LumoAuthValidationException("an approval token is required");
         }
-        Routes.Route route = http.resolve(Routes.APPROVALS_STATUS, Map.of("token", approvalToken));
-        HttpResponse<byte[]> response = http.sendRaw(route.method(), route.path(), null);
+        HttpResponse<byte[]> response = http.callRaw(Routes.APPROVALS_STATUS, Map.of("token", approvalToken), null);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw HttpTransport.errorFromResponse(response);
         }
@@ -124,8 +123,7 @@ public final class ApprovalsResource {
             throw new LumoAuthValidationException("an approval token is required");
         }
         Map<String, Object> body = (facts == null ? ApprovalRedemptionRequest.empty() : facts).toBody();
-        Routes.Route route = http.resolve(Routes.APPROVALS_REDEEM, Map.of("token", approvalToken));
-        HttpResponse<byte[]> response = http.sendRaw(route.method(), route.path(), ApiRequest.json(body));
+        HttpResponse<byte[]> response = http.callRaw(Routes.APPROVALS_REDEEM, Map.of("token", approvalToken), ApiRequest.json(body));
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw HttpTransport.errorFromResponse(response);
         }
