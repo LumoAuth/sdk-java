@@ -12,12 +12,13 @@ jobs:
         java: ['17', '21']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The contract lives in a sibling repo; check it out so the routes/errors/vector
-      # conformance tests run instead of skipping.
+      # The contract lives in its own repository. Check it out so that the routes, errors and
+      # vector tests run instead of skipping. It is private: without access they skip.
+      # actions/checkout only writes inside the workspace, so it goes into a subdirectory.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: LumoAuth/sdk-contract
-          path: ../sdk-contract
+          path: sdk-contract
         continue-on-error: true
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -26,11 +27,11 @@ jobs:
           cache: maven
       - run: mvn -B -ntp verify
         env:
-          LUMO_SDK_CONTRACT: ${{ github.workspace }}/../sdk-contract
+          LUMO_SDK_CONTRACT: ${{ github.workspace }}/sdk-contract
       - name: Routes.java is generated from the contract
-        if: hashFiles('../sdk-contract/routes.json') != ''
+        if: hashFiles('sdk-contract/routes.json') != ''
         run: |
-          python3 ../sdk-contract/scripts/gen-java-routes.py /tmp/Routes.java
+          python3 sdk-contract/scripts/gen-java-routes.py /tmp/Routes.java
           diff -u lumo-auth-java/src/main/java/io/lumoauth/Routes.java /tmp/Routes.java
       - name: Release artifacts build (sources, javadoc)
         if: matrix.java == '17'

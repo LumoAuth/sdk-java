@@ -188,7 +188,8 @@ jobs:
           zip -qr "$RUNNER_TEMP/bundle.zip" io
 
       # publishingType=AUTOMATIC: Central publishes once validation passes. The approval of this
-      # environment is the last check before that.
+      # environment is the last check before that. Central needed more than two hours for 2.0.0, so
+      # the wait is five (a job may run for six), and one failed status request does not end it.
       - name: Upload the bundle and wait until it is published
         if: steps.published.outputs.done != 'true'
         env:
@@ -206,9 +207,10 @@ jobs:
           id=$(api -F "bundle=@$RUNNER_TEMP/bundle.zip" \
             "https://central.sonatype.com/api/v1/publisher/upload?name=sdk-java-$VERSION&publishingType=AUTOMATIC")
           echo "deployment $id"
-          for _ in $(seq 240); do
-            status=$(api "https://central.sonatype.com/api/v1/publisher/status?id=$id")
-            state=$(jq -r .deploymentState <<<"$status")
+          deadline=$(( SECONDS + 5 * 3600 ))
+          while (( SECONDS < deadline )); do
+            status=$(api --max-time 60 "https://central.sonatype.com/api/v1/publisher/status?id=$id") || status='{}'
+            state=$(jq -r '.deploymentState // "no answer"' <<<"$status" 2>/dev/null) || state='no answer'
             echo "deployment $id: $state"
             case $state in
               PUBLISHED) exit 0 ;;
@@ -216,5 +218,5 @@ jobs:
             esac
             sleep 30
           done
-          echo "::error::deployment $id is not PUBLISHED after two hours; see https://central.sonatype.com/publishing/deployments"
+          echo "::error::deployment $id is not PUBLISHED after five hours. Do not re-run this job while https://central.sonatype.com/publishing/deployments shows it as PUBLISHING: a re-run uploads a second bundle"
           exit 1

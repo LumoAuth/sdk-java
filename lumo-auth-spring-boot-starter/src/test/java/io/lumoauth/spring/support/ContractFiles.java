@@ -8,6 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
 /** Locates {@code sdk-contract/} (a sibling of sdk-java in the umbrella checkout, or {@code LUMO_SDK_CONTRACT}). */
 public final class ContractFiles {
 
@@ -29,10 +31,12 @@ public final class ContractFiles {
         return Optional.empty();
     }
 
+    /** Reads a file of the contract. Without the contract (the release workflow has none) the test is skipped, not failed. */
     public static JsonNode load(String file) {
-        Path dir = dir().orElseThrow(() -> new IllegalStateException("sdk-contract not found"));
+        Optional<Path> dir = dir();
+        assumeTrue(dir.isPresent(), "sdk-contract not found (set LUMO_SDK_CONTRACT)");
         try {
-            return Json.parse(Files.readAllBytes(dir.resolve(file)), file);
+            return Json.parse(Files.readAllBytes(dir.get().resolve(file)), file);
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
