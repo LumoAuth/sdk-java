@@ -50,7 +50,12 @@ public final class JitResource {
         http.callNode(Routes.JIT_COMPLETE_TASK, Map.of("taskId", taskId), null);
     }
 
-    /** Closes a task with an outcome and audit notes. */
+    /**
+     * Runs the risk evaluation of a task now. This is a reviewer call: it takes a user access token with the
+     * {@code jit:approve} scope, never an agent credential. LumoAuth suspends the task and revokes its tokens
+     * when a risk rule applies, and answers {@code action}: {@code continue}, {@code suspended} or {@code none}.
+     * The call does not close the task ({@link #completeTask} does), and LumoAuth does not read {@code params}.
+     */
     public Map<String, Object> evaluateTask(String taskId, EvaluateTaskRequest params) {
         requireTaskId(taskId);
         EvaluateTaskRequest request = params == null ? EvaluateTaskRequest.completed() : params;

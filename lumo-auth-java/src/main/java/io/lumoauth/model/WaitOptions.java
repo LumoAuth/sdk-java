@@ -10,8 +10,11 @@ import java.time.Duration;
  */
 public record WaitOptions(Duration pollInterval, Duration timeout) {
 
-    /** Approval defaults: 1.5s polls, 90s deadline (the server's push request TTL is 120s). */
-    public static final WaitOptions APPROVAL_DEFAULTS = new WaitOptions(Duration.ofMillis(1500), Duration.ofSeconds(90));
+    /**
+     * Approval defaults: 1.5s polls, 125s deadline. A request without {@code expiresIn} stays open for 120
+     * seconds, and 5 seconds more let the SDK read an answer of the last second.
+     */
+    public static final WaitOptions APPROVAL_DEFAULTS = new WaitOptions(Duration.ofMillis(1500), Duration.ofSeconds(125));
     /** JIT defaults: 5s polls, 5 minute deadline. */
     public static final WaitOptions JIT_DEFAULTS = new WaitOptions(Duration.ofSeconds(5), Duration.ofMinutes(5));
 

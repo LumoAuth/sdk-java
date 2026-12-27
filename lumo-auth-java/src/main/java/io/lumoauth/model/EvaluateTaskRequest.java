@@ -4,10 +4,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * How a task ended, for the audit record.
+ * The body of the evaluation of a JIT task. LumoAuth does not read its members and records no outcome.
  *
- * @param result defaults to {@link TaskResult#COMPLETED}
- * @param notes  attached to the audit record
+ * @param result has no effect; defaults to {@link TaskResult#COMPLETED}
+ * @param notes  has no effect
  */
 public record EvaluateTaskRequest(TaskResult result, String notes) {
 

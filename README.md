@@ -1254,7 +1254,7 @@ try {
 | Setting | Values | Default |
 |---|---|---|
 | `impact` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` | `MEDIUM` |
-| `WaitOptions` | poll interval and timeout | 1.5 seconds and 90 seconds |
+| `WaitOptions` | poll interval and timeout | 1.5 seconds, and 5 seconds more than the request stays open: 125 seconds, or `expiresIn` plus 5 |
 
 | Outcome | What `require` does |
 |---|---|
@@ -1375,7 +1375,7 @@ The request must be no broader than one entry of `allowedDetails`. It has the sa
 
 An agent that splits its work opens a sub-task: `jit.createSubTask(parentTaskId, CreateTaskRequest.named("Summarize"))`, or `CreateTaskRequest.named(...).parentTaskId(id)` with `jit().createTask`. LumoAuth records the link between the two tasks, and `JitTask.parentTaskId()` returns it.
 
-The lower-level `jit()` namespace offers the same steps one by one: `createTask`, `request`, `status`, `token`, `completeTask` and `evaluateTask`. `jit().pending()` lists the requests that are pending review. It is for the people who review them: it needs a user access token with the `jit:approve` scope.
+The lower-level `jit()` namespace offers the same steps one by one: `createTask`, `request`, `status`, `token` and `completeTask`. `jit().pending()` lists the requests that are pending review, and `jit().evaluateTask(taskId, null)` runs the risk evaluation of a task now, without closing it. Both are for the people who review requests: they need a user access token with the `jit:approve` scope.
 
 #### Redeem a grant before the action
 
@@ -2111,7 +2111,8 @@ The tables list each method, what it does and the credential that it needs. "Any
 
 | Method | What it does | Credential |
 |---|---|---|
-| `createTask`, `completeTask`, `evaluateTask` | Manage a task; `CreateTaskRequest.parentTaskId(id)` makes a sub-task | agent |
+| `createTask`, `completeTask` | Manage a task; `CreateTaskRequest.parentTaskId(id)` makes a sub-task | agent |
+| `evaluateTask` | Runs the risk evaluation of a task now, and does not close it | user token with `jit:approve` |
 | `request(PermissionRequest)`, `status(id)`, `token(id)` | Request a permission, read its state, get its token | agent |
 | `redeem(JitRedemptionRequest)` | Record one use of a grant right before the action. Returns only when LumoAuth recorded the use; never repeated by the SDK. | the JIT token, or agent with the grant ID |
 | `pending()` | The requests that are pending review | user token with `jit:approve` |

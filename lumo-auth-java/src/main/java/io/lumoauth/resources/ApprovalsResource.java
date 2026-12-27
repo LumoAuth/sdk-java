@@ -20,6 +20,7 @@ import io.lumoauth.model.ApprovalResult;
 import io.lumoauth.model.WaitOptions;
 
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -334,7 +335,14 @@ public final class ApprovalsResource {
         if (onCreated != null) {
             onCreated.accept(created);
         }
-        return poll(created.token(), options, true);
+        WaitOptions defaults = defaultWait(params.expiresIn());
+        return poll(created.token(), options == null ? defaults : options.orDefaults(defaults), true);
+    }
+
+    /** The wait for a request that stays open for this many seconds. LumoAuth raises a value below 60 to 60. */
+    static WaitOptions defaultWait(Integer expiresIn) {
+        return expiresIn == null ? WaitOptions.APPROVAL_DEFAULTS
+            : WaitOptions.of(WaitOptions.APPROVAL_DEFAULTS.pollInterval(), Duration.ofSeconds(Math.max(expiresIn, 60) + 5L));
     }
 
     /**

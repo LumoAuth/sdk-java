@@ -274,7 +274,12 @@ public final class JitContext implements AutoCloseable {
         completeTask();
     }
 
-    /** Closes a task (the current one when {@code taskId} is null) with an outcome and audit notes. */
+    /**
+     * Runs the risk evaluation of a task (the current one when {@code id} is null); see
+     * {@link io.lumoauth.resources.JitResource#evaluateTask}. LumoAuth accepts it only from a user with the
+     * {@code jit:approve} scope. The context of a {@link LumoAgent} gets a 401: call it on a client that holds
+     * the reviewer's token.
+     */
     public Map<String, Object> evaluateTask(String id, EvaluateTaskRequest params) {
         String target = id == null || id.isBlank() ? taskId : id;
         if (target == null) {
@@ -335,7 +340,11 @@ public final class JitContext implements AutoCloseable {
         return client.jit().token(requestId).accessToken();
     }
 
-    /** The requests awaiting human approval. */
+    /**
+     * The requests awaiting human approval. LumoAuth accepts it only from a user with the {@code jit:approve}
+     * scope. The context of a {@link LumoAgent} gets a 401: call {@code jit().pending()} on a client that holds
+     * the reviewer's token.
+     */
     public List<JitRequest> pendingRequests() {
         return client.jit().pending();
     }
